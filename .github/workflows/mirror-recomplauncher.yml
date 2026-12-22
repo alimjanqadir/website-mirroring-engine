@@ -7,7 +7,9 @@
 # absolute-path fetch/XHR calls (e.g. /pc-catalog-web.json) to the localized copy.
 # Capturing the shell + JSON therefore reproduces the catalog offline without
 # crawling every game page (which timed out on a runner). Individual game links
-# fall back to the live origin.
+# fall back to the live origin. Third-party stylesheets/fonts (Google Fonts) are
+# kept remote via a user rule so the engine does not try to localize a CDN it
+# cannot own; the site's own same-origin assets stay local.
 #
 # Triggering:
 #   * workflow_dispatch — a manual run always rebuilds (`force` defaults to true).

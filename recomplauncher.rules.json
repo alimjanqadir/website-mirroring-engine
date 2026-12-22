@@ -22,5 +22,15 @@
       "/my-ps5",
       "/pc/sdk"
     ]
-  }
+  },
+  "rules": [
+    {
+      "id": "third-party-fonts-and-styles-remote",
+      "when": {
+        "type": ["stylesheet", "font"],
+        "host": "re:^(?!(?:[a-z0-9-]+\\.)*recomplauncher\\.com$).+$"
+      },
+      "then": "remote"
+    }
+  ]
 }
