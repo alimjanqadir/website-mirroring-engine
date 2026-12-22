@@ -1,0 +1,10 @@
+{
+  "name": "recomplauncher",
+  "preset": "minimal",
+  "pages": {
+    "exclude": [
+      "/game/**",
+      "re:[?&]lang="
+    ]
+  }
+}

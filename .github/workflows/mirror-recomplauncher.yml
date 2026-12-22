@@ -1,5 +1,13 @@
-# Mirrors https://recomplauncher.com/ with the engine's `minimal` preset and
-# publishes the result to GitHub Pages.
+# Mirrors https://recomplauncher.com/ and publishes the result to GitHub Pages.
+#
+# Scope (recomplauncher.rules.json): the `minimal` preset plus a frontier that
+# skips the ~3,600 server-rendered /game/<slug> detail pages. recomplauncher is a
+# JSON-driven site: its catalog and browse routes (/ , /all , /pc , /games , ...)
+# render client-side from a handful of JSON files, and the runtime maps those
+# absolute-path fetch/XHR calls (e.g. /pc-catalog-web.json) to the localized copy.
+# Capturing the shell + JSON therefore reproduces the catalog offline without
+# crawling every game page (which timed out on a runner). Individual game links
+# fall back to the live origin.
 #
 # Triggering:
 #   * workflow_dispatch — a manual run always rebuilds (`force` defaults to true).
@@ -118,7 +126,7 @@ jobs:
     needs: detect
     if: needs.detect.outputs.changed == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -133,10 +141,10 @@ jobs:
         uses: actions/configure-pages@v5
         with:
           enablement: true
-      - name: Mirror the site (minimal preset)
+      - name: Mirror the site (minimal preset, scoped frontier)
         run: |
           node bin/site-mirror.js "$SITE_URL" \
-            --preset minimal \
+            --rules recomplauncher.rules.json \
             --out "$OUT_DIR" \
             --base-path "$BASE_PATH" \
             --concurrency 4
