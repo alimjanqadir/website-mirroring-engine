@@ -2,9 +2,25 @@
   "name": "recomplauncher",
   "preset": "minimal",
   "pages": {
-    "exclude": [
-      "/game/**",
-      "re:[?&]lang="
+    "followLinks": false,
+    "seeds": [
+      "/",
+      "/all",
+      "/pc",
+      "/pc/all",
+      "/pc/trending",
+      "/pc/whats-new",
+      "/pc/soon",
+      "/games",
+      "/apps",
+      "/tools",
+      "/emulators",
+      "/how",
+      "/get",
+      "/submit",
+      "/hub",
+      "/my-ps5",
+      "/pc/sdk"
     ]
   }
 }
