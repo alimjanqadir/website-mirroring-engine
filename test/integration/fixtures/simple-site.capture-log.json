@@ -1,0 +1,128 @@
+{
+  "version": 1,
+  "inputUrl": "https://example.com/",
+  "origin": "https://example.com",
+  "pages": [
+    {
+      "key": "https://example.com/",
+      "url": "https://example.com/",
+      "requestedKey": "https://example.com/",
+      "status": 200,
+      "contentType": "text/html; charset=utf-8",
+      "headers": {
+        "content-type": "text/html; charset=utf-8"
+      },
+      "html": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Fixture</title><link rel=\"stylesheet\" href=\"/style.css\"></head><body><h1>Hello</h1><img class=\"logo\" src=\"/logo.png\"><script src=\"/main.js\"></script><script>fetch(\"/api/data\");</script></body></html>",
+      "redirectAliases": []
+    }
+  ],
+  "resources": [
+    {
+      "keys": [
+        "https://example.com/style.css"
+      ],
+      "canonical": "https://example.com/style.css",
+      "originalCanonical": "https://example.com/style.css",
+      "rawUrl": "https://example.com/style.css",
+      "finalUrl": "https://example.com/style.css",
+      "status": 200,
+      "contentType": "text/css",
+      "headers": {
+        "content-type": "text/css"
+      },
+      "type": "stylesheet",
+      "method": "GET",
+      "pageUrls": [
+        "https://example.com/"
+      ],
+      "bodyBase64": "LmxvZ28geyBiYWNrZ3JvdW5kLWltYWdlOiB1cmwoJy9sb2dvLnBuZycpOyB9CkBmb250LWZhY2UgeyBmb250LWZhbWlseTogJ1gnOyBzcmM6IHVybCgnaHR0cHM6Ly9jZG4uZXhhbXBsZS5jb20vZm9udC53b2ZmMicpIGZvcm1hdCgnd29mZjInKTsgfQo="
+    },
+    {
+      "keys": [
+        "https://example.com/main.js"
+      ],
+      "canonical": "https://example.com/main.js",
+      "originalCanonical": "https://example.com/main.js",
+      "rawUrl": "https://example.com/main.js",
+      "finalUrl": "https://example.com/main.js",
+      "status": 200,
+      "contentType": "application/javascript",
+      "headers": {
+        "content-type": "application/javascript"
+      },
+      "type": "script",
+      "method": "GET",
+      "pageUrls": [
+        "https://example.com/"
+      ],
+      "bodyBase64": "Y29uc29sZS5sb2coJ2hlbGxvIGZyb20gbWFpbi5qcycpOwo="
+    },
+    {
+      "keys": [
+        "https://example.com/logo.png"
+      ],
+      "canonical": "https://example.com/logo.png",
+      "originalCanonical": "https://example.com/logo.png",
+      "rawUrl": "https://example.com/logo.png",
+      "finalUrl": "https://example.com/logo.png",
+      "status": 200,
+      "contentType": "image/png",
+      "headers": {
+        "content-type": "image/png"
+      },
+      "type": "image",
+      "method": "GET",
+      "pageUrls": [
+        "https://example.com/"
+      ],
+      "bodyBase64": "UE5HLUlNQUdFLUJZVEVT"
+    },
+    {
+      "keys": [
+        "https://cdn.example.com/font.woff2"
+      ],
+      "canonical": "https://cdn.example.com/font.woff2",
+      "originalCanonical": "https://cdn.example.com/font.woff2",
+      "rawUrl": "https://cdn.example.com/font.woff2",
+      "finalUrl": "https://cdn.example.com/font.woff2",
+      "status": 200,
+      "contentType": "font/woff2",
+      "headers": {
+        "content-type": "font/woff2"
+      },
+      "type": "font",
+      "method": "GET",
+      "pageUrls": [
+        "https://example.com/"
+      ],
+      "bodyBase64": "V09GRjItRk9OVC1CWVRFUw=="
+    }
+  ],
+  "xhr": [
+    {
+      "keys": [
+        "GET https://example.com/api/data"
+      ],
+      "canonical": "https://example.com/api/data",
+      "targetCanonical": "https://example.com/api/data",
+      "url": "https://example.com/api/data",
+      "rawUrl": "https://example.com/api/data",
+      "finalUrl": "https://example.com/api/data",
+      "method": "GET",
+      "resourceType": "fetch",
+      "status": 200,
+      "contentType": "application/json",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "bodyBase64": "eyJvayI6dHJ1ZSwiaXRlbXMiOlsxLDIsM119"
+    }
+  ],
+  "apiEndpoints": [
+    "/api/data"
+  ],
+  "warnings": [],
+  "errors": [],
+  "requestsSeen": 6,
+  "capturedBytes": 491
+}
