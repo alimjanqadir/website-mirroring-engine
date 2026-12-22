@@ -1,0 +1,181 @@
+# Mirrors https://recomplauncher.com/ with the engine's `minimal` preset and
+# publishes the result to GitHub Pages.
+#
+# Triggering:
+#   * workflow_dispatch — a manual run always rebuilds (`force` defaults to true).
+#   * schedule          — every 6h the site's catalog JSON is hashed and the mirror
+#                         is only rebuilt when that fingerprint changed, so the
+#                         published copy tracks the catalog without busy-work.
+#
+# The engine only ever runs here (a GitHub runner), never on the developer's box:
+# the origin is slow to reach from some networks but fast from CI.
+
+name: Mirror recomplauncher.com
+
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Rebuild even when the catalog fingerprint is unchanged
+        type: boolean
+        default: true
+  schedule:
+    - cron: '17 */6 * * *'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# A full crawl can outlast the gap between two schedules; never overlap them.
+concurrency:
+  group: mirror-recomplauncher
+  cancel-in-progress: false
+
+env:
+  SITE_URL: https://recomplauncher.com/
+  BASE_PATH: /website-mirroring-engine/
+  OUT_DIR: _site
+  # The site's own data comes from these static JSON files on the origin; they are
+  # the catalog, so a change in any of them is what "catalog changed" means.
+  CATALOG_URLS: >-
+    https://recomplauncher.com/pc-catalog-web.json
+    https://recomplauncher.com/catalog.json
+    https://recomplauncher.com/developers.json
+    https://recomplauncher.com/trending.json
+    https://recomplauncher.com/announce.json
+
+jobs:
+  detect:
+    name: Detect catalog changes
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.decide.outputs.changed }}
+      hash: ${{ steps.cat.outputs.hash }}
+    steps:
+      - name: Hash the site catalog
+        id: cat
+        env:
+          MONITOR_URLS: ${{ env.CATALOG_URLS }}
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          any=0
+          : > "$work/normalized"
+          for url in $MONITOR_URLS; do
+            name="$(basename "$url")"
+            if curl -fsS --compressed --max-time 240 --retry 4 --retry-all-errors --retry-delay 5 -o "$work/$name" "$url"; then
+              any=1
+              # Canonical JSON so formatting-only changes don't trigger a rebuild;
+              # fall back to the raw bytes if it isn't parseable JSON.
+              if ! jq -S -c . "$work/$name" >> "$work/normalized" 2>/dev/null; then
+                cat "$work/$name" >> "$work/normalized"
+              fi
+              printf '%s\n' "$url" >> "$work/normalized"
+            else
+              echo "::warning::could not fetch catalog $url"
+              printf 'FETCH-FAILED %s\n' "$url" >> "$work/normalized"
+            fi
+          done
+          if [ "$any" = "0" ]; then
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "hash=" >> "$GITHUB_OUTPUT"
+            echo "No catalog file could be fetched."
+          else
+            hash="$(sha256sum "$work/normalized" | awk '{print $1}')"
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+            echo "hash=$hash" >> "$GITHUB_OUTPUT"
+            echo "catalog fingerprint: $hash"
+          fi
+      - name: Look up the last build for this fingerprint
+        id: cache
+        if: steps.cat.outputs.ok == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: .catalog-state
+          key: recomplauncher-catalog-${{ steps.cat.outputs.hash }}
+          lookup-only: true
+      - name: Decide whether to rebuild
+        id: decide
+        run: |
+          force="${{ github.event_name == 'workflow_dispatch' && inputs.force }}"
+          if [ "${{ steps.cat.outputs.ok }}" != "true" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Catalog could not be fetched; skipping this run."
+          elif [ "$force" = "true" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "Manual run requested; rebuilding."
+          elif [ "${{ steps.cache.outputs.cache-hit }}" = "true" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Catalog unchanged since the last build; nothing to do."
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "Catalog changed; rebuilding."
+          fi
+
+  mirror:
+    name: Mirror and stage Pages artifact
+    needs: detect
+    if: needs.detect.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Install Chromium for capture
+        run: npx playwright install --with-deps chromium
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+      - name: Mirror the site (minimal preset)
+        run: |
+          node bin/site-mirror.js "$SITE_URL" \
+            --preset minimal \
+            --out "$OUT_DIR" \
+            --base-path "$BASE_PATH" \
+            --concurrency 4
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ env.OUT_DIR }}
+
+  deploy:
+    name: Publish to GitHub Pages
+    needs: [detect, mirror]
+    if: needs.detect.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4
+      - name: Record the catalog fingerprint of this build
+        if: needs.detect.outputs.hash != ''
+        env:
+          HASH: ${{ needs.detect.outputs.hash }}
+        run: |
+          mkdir -p .catalog-state
+          printf '%s\n' "$HASH" > .catalog-state/catalog.sha
+      - name: Save fingerprint (marks this catalog as mirrored)
+        if: needs.detect.outputs.hash != ''
+        uses: actions/cache/save@v4
+        with:
+          path: .catalog-state
+          key: recomplauncher-catalog-${{ needs.detect.outputs.hash }}
+      - name: Summary
+        run: |
+          {
+            echo "### Mirror published"
+            echo ""
+            echo "- Source: $SITE_URL"
+            echo "- Review: ${{ steps.deployment.outputs.page_url }}"
+            echo "- Catalog fingerprint: \`${{ needs.detect.outputs.hash }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
