@@ -133,16 +133,30 @@ test('rewriteJsText: leaves a separator-only literal untouched', () => {
   assert.equal(out, js);
 });
 
-test('rewriteJsText: leaves an HTML-markup string literal untouched', () => {
-  const ctx = makeCtx();
-  // A `document.write("<link ...href=\"/a.css\">")` literal resolves (via the URL parser)
-  // to a path ending in `.css`, which previously made the whole markup string look like a
-  // relative asset reference and get rewritten into an encoded absolute URL.
+test('rewriteJsText: rewrites URL attributes inside HTML-markup string literals', () => {
+  const canonical = canonicalizeUrl('https://site.example.com/assets/store.css?v=3');
+  const ctx = makeCtx({
+    resources: [{ canonical, localPath: 'assets/store.css', contentType: 'text/css' }],
+  });
+  // A `document.write("<link ... href='/a.css'>")` snippet: the whole markup must never be
+  // turned into an encoded absolute URL, but the attribute values are references and are
+  // rewritten like real markup (known asset -> localized; unknown -> back at the origin).
   const js =
-    'document.write("<link rel=\\"stylesheet\\" href=\\"/assets/store.css?v=3\\">");\n' +
-    'document.write(\'<script src="/assets/store.js"><\\/script>\');';
+    'document.write("<link rel=\'stylesheet\' href=\'/assets/store.css?v=3\'>");\n' +
+    'document.write("<script src=\'/assets/store.js\'><\\/script>");';
   const out = rewriteJsText(js, 'https://site.example.com/assets/site.js', ctx);
-  assert.equal(out, js);
+  assert.match(out, /href='\/assets\/store\.css'/);
+  assert.match(out, /src='https:\/\/site\.example\.com\/assets\/store\.js'/);
+  // The rewritten snippet keeps `</` escaped so an inline `<script>` cannot be closed early.
+  assert.ok(out.includes('<\\/script>'));
+  assert.doesNotMatch(out, /%3C/);
+});
+
+test('extractJsUrls: collects URLs from HTML-markup string literals', () => {
+  const js = 'document.write(\'<link rel="stylesheet" href="/assets/a.css"><img src="img/b.png">\');';
+  const urls = extractJsUrls(js, 'https://site.example.com/assets/site.js');
+  assert.ok(urls.includes('https://site.example.com/assets/a.css'));
+  assert.ok(urls.includes('https://site.example.com/assets/img/b.png'));
 });
 
 test('rewriteJsText: rewrites a relative asset literal that moved', () => {

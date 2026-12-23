@@ -23,6 +23,70 @@ import {
 
 const SKIP_PROTOCOL = /^(?:data|blob|about|javascript|mailto|tel|sms|file|ftp|ws|wss):/i;
 
+// Sites routinely build HTML in a JS string and hand it to `document.write`/`innerHTML`
+// (e.g. `document.write('<link rel="stylesheet" href="/assets/a.css">')`). The URL-bearing
+// attributes inside that markup are references like any other, so they must be rewritten
+// and extracted too — otherwise a mirror served under a base path leaves their
+// root-absolute `/assets/...` values pointing at the host root. Derived from the shared
+// attribute registry so JS-embedded markup stays in sync with real markup.
+const EMBEDDED_HTML_ATTR_KINDS = (() => {
+  const kinds = new Map();
+  for (const { attr, kind } of REWRITE_ATTRIBUTES) if (!kinds.has(attr)) kinds.set(attr, kind);
+  return kinds;
+})();
+
+const EMBEDDED_HTML_ATTR_RE = (() => {
+  // Longest name first so `data-srcset` wins over `src`; the lookbehind keeps a bare `src`
+  // from matching inside `data-src`.
+  const names = [...EMBEDDED_HTML_ATTR_KINDS.keys()].sort((a, b) => b.length - a.length);
+  return new RegExp(`(?<![\\w-])(${names.join('|')})(\\s*=\\s*)(["'])([^"']*)\\3`, 'gi');
+})();
+
+/**
+ * Visit each URL-bearing attribute value inside an HTML snippet held in a JS string,
+ * calling `fn(value, kind)`. The attribute name, spacing and quotes are preserved, so
+ * markup the site inspects verbatim stays byte-identical apart from the replaced URLs.
+ */
+function replaceEmbeddedHtmlUrls(value, fn) {
+  if (value.indexOf('<') === -1) return value;
+  return value.replace(EMBEDDED_HTML_ATTR_RE, (match, name, sep, quote, url) => {
+    if (!url || url.startsWith('#') || SKIP_PROTOCOL.test(url)) return match;
+    const next = fn(url, EMBEDDED_HTML_ATTR_KINDS.get(name.toLowerCase()) || 'asset');
+    if (next == null || next === url) return match;
+    return `${name}${sep}${quote}${next}${quote}`;
+  });
+}
+
+function rewriteEmbeddedHtmlUrls(value, baseUrl, ctx) {
+  return replaceEmbeddedHtmlUrls(value, (url, kind) =>
+    kind === 'srcset' ? rewriteSrcset(url, baseUrl, ctx) : resolveReference(url, baseUrl, ctx));
+}
+
+function extractEmbeddedHtmlUrls(value) {
+  const out = [];
+  replaceEmbeddedHtmlUrls(value, (url, kind) => {
+    if (kind === 'srcset') {
+      for (const part of url.split(',')) {
+        const u = part.trim().split(/\s+/)[0];
+        if (u) out.push(u);
+      }
+    } else {
+      out.push(url);
+    }
+    return url; // keep the snippet unchanged; this is a read-only scan
+  });
+  return out;
+}
+
+/**
+ * Encode a rewritten string as a JS literal. `</` is escaped as `<\/` so a value such as
+ * `"</script>"` cannot terminate the surrounding inline `<script>` when the code is
+ * serialized back into HTML.
+ */
+function jsStringLiteral(value) {
+  return JSON.stringify(value).replace(/<\//g, '<\\/');
+}
+
 function localUrl(ctx, relPath, hash = '') {
   return ctx.basePath + relPath.split('/').map(encodeURIComponent).join('/') + hash;
 }
@@ -300,11 +364,21 @@ export function rewriteJsText(js, jsUrl, ctx) {
       if (parent && parent.type === 'MemberExpression' && parent.property === node && !parent.computed) return;
       if (parent && SKIP_PARENT_KEY.has(parent.type) && parent.key === node) return;
       const value = node.value;
+      // Markup held in a JS string (document.write / innerHTML): rewrite the URL-bearing
+      // attributes it contains, keeping the rest of the snippet intact.
+      if (value.indexOf('<') !== -1) {
+        const embedded = rewriteEmbeddedHtmlUrls(value, jsUrl, ctx);
+        if (embedded !== value) {
+          magic.overwrite(node.start, node.end, jsStringLiteral(embedded));
+          changed = true;
+          return;
+        }
+      }
       if (!looksLikeHttpOrRoot(value) && !isRelativeAssetReference(value, jsUrl)) return;
       const next = resolveReference(value, jsUrl, ctx, { localizeSameOrigin: true, onlyRewriteKnown: true });
       if (next !== value) {
         // Only literal replacement: emit a valid JS string literal.
-        magic.overwrite(node.start, node.end, JSON.stringify(next));
+        magic.overwrite(node.start, node.end, jsStringLiteral(next));
         changed = true;
       }
     },
@@ -578,6 +652,17 @@ export function extractJsUrls(js, jsUrl, baseUrls = [], options = {}) {
       if (typeof node.value !== 'string') return;
       const value = node.value;
       if (!value) return;
+      if (value.indexOf('<') !== -1) {
+        // Markup assembled in a string: capture the URL-bearing attributes it references.
+        for (const u of extractEmbeddedHtmlUrls(value)) {
+          if (inferTypeFromUrl(u) === 'other' && !isDataAsset(u)) continue;
+          try {
+            out.push(new URL(u, jsUrl).href);
+          } catch {
+            /* ignore */
+          }
+        }
+      }
       if (looksLikeHttpOrRoot(value)) {
         if (inferTypeFromUrl(value) === 'other' && !isDataAsset(value)) return;
         try {
