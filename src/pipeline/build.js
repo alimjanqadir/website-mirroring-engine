@@ -11,7 +11,7 @@ import {
   preferredPagePath,
   preferredResourcePath,
 } from '../domain/paths.js';
-import { extensionForContentType, formatBytes, normalizeBasePath, sha1, urlInfo } from '../util.js';
+import { canonicalPageKey, extensionForContentType, formatBytes, normalizeBasePath, sha1, urlInfo } from '../util.js';
 import { validateMirror } from './verify.js';
 import { deserializeCaptureLog } from './capture-log.js';
 
@@ -25,6 +25,11 @@ function redirectHtml(targetUrl) {
     `<p>Redirecting to <a href="${escaped}">${escaped}</a></p>` +
     '</body></html>'
   );
+}
+
+function replayBundleName(index, id) {
+  const slug = String(id || index).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+  return `_mirror/replay/${index}-${slug || 'bundle'}.json`;
 }
 
 /**
@@ -84,7 +89,15 @@ export async function assembleMirrorFolder({
     runtimeSrc: `${basePath}_mirror/runtime.js`,
     strictOffline: isStrictOffline(rules),
   };
-  const usedPaths = createPathAllocator(['_mirror/runtime.js', '_mirror/manifest.json']);
+  // A `replay` route is a client-rendered path (e.g. /game/<id>) with no page of its
+  // own; it needs a deep-link fallback shell (step 6b).
+  const hasReplayRoutes = (rules.replay?.requests || []).some((r) => r.routeSrc);
+  const usedPaths = createPathAllocator([
+    '_mirror/runtime.js',
+    '_mirror/manifest.json',
+    // The deep-link fallback shell (see step 6b) owns the 404 slot, if any.
+    ...(hasReplayRoutes ? ['404.html'] : []),
+  ]);
   const redirects = [];
 
   // Allocate paths in a deterministic order (sorted by canonical key) so the same
@@ -169,6 +182,53 @@ export async function assembleMirrorFolder({
       await store.writeFile(tmpDir, record.localPath, rewritten);
     }
 
+    // 5b) compile replay bundles: fold a whole family of same-template requests
+    // (e.g. one detail endpoint called once per id) into a single local file the
+    // runtime replays, so thousands of detail routes work without capturing a page each.
+    const replayRecords = capture.replay || [];
+    const replayRoutes = [];
+    const replayFamilies = {};
+    for (const [familyIndex, family] of (rules.replay?.requests || []).entries()) {
+      if (family.routeSrc) replayRoutes.push(family.routeSrc);
+      const entries = replayRecords
+        .filter((r) => r.familyIndex === familyIndex)
+        .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+      if (!entries.length) continue;
+      let template;
+      try {
+        template = new URL(family.urlTemplate, origin);
+      } catch {
+        continue;
+      }
+      const fixedParams = [];
+      for (const [key, value] of template.searchParams) {
+        if (!/\{[^}]+\}/.test(value)) fixedParams.push([key, value]);
+      }
+      const bundle = {};
+      for (const entry of entries) {
+        const rewritten = rewriteResourceContent({
+          body: entry.body,
+          contentType: entry.contentType,
+          url: entry.url,
+          resourceType: 'xhr',
+          ctx,
+          rules,
+        });
+        bundle[entry.key] = {
+          s: entry.status,
+          ct: entry.contentType,
+          b: rewritten.toString('base64'),
+        };
+      }
+      const file = replayBundleName(familyIndex, family.id);
+      await store.writeFile(tmpDir, file, Buffer.from(JSON.stringify(bundle), 'utf8'));
+      replayFamilies[`${family.method} ${template.origin}${template.pathname}`] = {
+        keyParams: family.keyParams,
+        fixedParams,
+        file,
+      };
+    }
+
     // 6) write HTML pages
     for (const page of pages) {
       const info = urlInfo(page.url);
@@ -184,6 +244,34 @@ export async function assembleMirrorFolder({
     // redirect aliases
     for (const redirect of redirects) {
       await store.writeFile(tmpDir, redirect.file, Buffer.from(redirectHtml(redirect.target), 'utf8'));
+    }
+
+    // 6b) deep-link fallback shell. A `replay` route (e.g. /game/<id>) is rendered by
+    // the site's own client router from a replay bundle, so it has no page file of its
+    // own. A static host cannot serve an unbounded set of paths, so emit the site's
+    // entry page at the standard fallback slot (404.html on GitHub Pages): a direct
+    // visit, refresh or shared link then boots the router at the requested route
+    // instead of 404ing, without a page per route.
+    if (hasReplayRoutes) {
+      const shellPage =
+        [new URL('/', origin).href, inputUrl]
+          .map((u) => canonicalPageKey(u))
+          .map((key) => (key ? ctx.pages.get(key) : null))
+          .find(Boolean) || pages[0];
+      if (shellPage) {
+        let html = shellPage.html;
+        if (rules.transforms?.length) {
+          html = applyTransforms(
+            html,
+            { ...urlInfo(shellPage.url), contentType: shellPage.contentType },
+            'document',
+            rules,
+            ctx
+          );
+        }
+        html = rewriteHtmlText(html, shellPage.url, ctx, { mode: 'page' });
+        await store.writeFile(tmpDir, '404.html', Buffer.from(html, 'utf8'));
+      }
     }
 
     // 7) runtime script
@@ -203,6 +291,7 @@ export async function assembleMirrorFolder({
         )
       ),
       pages: Object.fromEntries([...ctx.pages.entries()].map(([k, p]) => [k, p.localPath])),
+      replay: { routes: replayRoutes, families: replayFamilies },
     };
     const runtimeScript = buildRuntimeScript(runtimeData);
     await store.writeFile(tmpDir, '_mirror/runtime.js', Buffer.from(runtimeScript, 'utf8'));

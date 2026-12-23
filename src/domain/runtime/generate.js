@@ -1,4 +1,5 @@
 import { canonicalPageKey, canonicalizeUrl, encodePairs } from '../url.js';
+import { replayRequestKey } from '../replay.js';
 
 // The browser runtime must compute the *same* canonical keys as the build so that
 // captured responses and rewritten URLs line up (invariant S8). Rather than keep a
@@ -11,6 +12,7 @@ const SHARED_URL_CODE = [
   `var encodePairs = ${inline(encodePairs)};`,
   `var canonicalizeUrl = ${inline(canonicalizeUrl)};`,
   `var canonicalPageKey = ${inline(canonicalPageKey)};`,
+  `var replayRequestKey = ${inline(replayRequestKey)};`,
   'var canonicalUrl = canonicalizeUrl;',
   'var canonicalPage = canonicalPageKey;',
 ].join('\n  ');
@@ -26,6 +28,11 @@ const RUNTIME_CODE = `/* Generic offline mirror runtime (generated). */
   var RESOURCES = D.resources || {};
   var PAGES = D.pages || {};
   var XHR = D.xhr || {};
+  var REPLAY = D.replay || {};
+  var REPLAY_FAMILIES = REPLAY.families || {};
+  var REPLAY_ROUTES = (REPLAY.routes || []).map(function (src) {
+    try { return new RegExp(src); } catch (e) { return null; }
+  }).filter(Boolean);
 
   var scriptEl = document.currentScript;
   var BASE = (function () {
@@ -71,6 +78,17 @@ const RUNTIME_CODE = `/* Generic offline mirror runtime (generated). */
     if (LOCAL_FILES[p] || LOCAL_FILES[p + '/']) return true;
     if (p.charAt(p.length - 1) === '/' && LOCAL_FILES[p.slice(0, -1)]) return true;
     if (p.indexOf('/_mirror/') === 0) return true;
+    return false;
+  }
+
+  // Client routes that render from a replay bundle (declared via the replay route
+  // config). Such routes have no per-route page file, so they must not be bounced to
+  // the live origin - the site's own client router renders them from replayed data.
+  function isAllowedRoute(pathname) {
+    var p = stripBase(pathname);
+    for (var i = 0; i < REPLAY_ROUTES.length; i++) {
+      if (REPLAY_ROUTES[i].test(p)) return true;
+    }
     return false;
   }
 
@@ -124,6 +142,60 @@ const RUNTIME_CODE = `/* Generic offline mirror runtime (generated). */
 
   var nativeFetch = window.fetch ? window.fetch.bind(window) : null;
 
+  // ---- replay bundles -------------------------------------------------------
+  // A whole family of same-template requests (one detail endpoint, called once per
+  // id) is compiled into a single local file. When the page issues such a request we
+  // answer it from that file instead of a per-request capture, so thousands of
+  // detail routes work offline without a page per route.
+  function b64ToBytes(b64) {
+    var bin = atob(b64 || '');
+    var len = bin.length;
+    var bytes = new Uint8Array(len);
+    for (var i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+
+  // Match a request against a declared replay family; null when it is not replayable.
+  function replayResolve(method, raw, base) {
+    var m = String(method || 'GET').toUpperCase();
+    var canon = originalCanonical(raw, base);
+    if (!canon) return null;
+    var u;
+    try { u = new URL(canon); } catch (e) { return null; }
+    var fam = REPLAY_FAMILIES[m + ' ' + u.origin + u.pathname];
+    if (!fam) return null;
+    var fixed = fam.fixedParams || [];
+    for (var i = 0; i < fixed.length; i++) {
+      if (u.searchParams.get(fixed[i][0]) !== fixed[i][1]) return null;
+    }
+    var key = replayRequestKey(m, canon, fam.keyParams);
+    if (!key) return null;
+    return { key: key, file: fam.file };
+  }
+
+  var REPLAY_BUNDLES = {};
+  // Resolve a replay hit to { status, contentType, bytes }, or null when the bundle
+  // has no entry for the key (e.g. an id that was not discovered).
+  function loadReplayEntry(found) {
+    if (!nativeFetch) return Promise.resolve(null);
+    var pending = REPLAY_BUNDLES[found.file];
+    if (!pending) {
+      pending = nativeFetch(localFileUrl(found.file), { cache: 'force-cache' }).then(function (r) {
+        return r.ok ? r.json() : {};
+      }, function () { return {}; });
+      REPLAY_BUNDLES[found.file] = pending;
+    }
+    return pending.then(function (bundle) {
+      var entry = bundle && bundle[found.key];
+      if (!entry) return null;
+      return {
+        status: sanitizeStatus(entry.s),
+        contentType: entry.ct || 'application/json; charset=utf-8',
+        bytes: b64ToBytes(entry.b),
+      };
+    }, function () { return null; });
+  }
+
   if (nativeFetch) {
     window.fetch = function (input, init) {
       var method = (init && init.method) || (input && input.method) || 'GET';
@@ -139,6 +211,23 @@ const RUNTIME_CODE = `/* Generic offline mirror runtime (generated). */
             return new Response(buf, { status: sanitizeStatus(found.hit.s), headers: headers });
           });
         }, function () { return jsonResponse(404, {}); });
+      }
+      // A whole-family replay bundle answers the per-id detail requests offline.
+      var replayHit = replayResolve(method, raw, base);
+      if (replayHit) {
+        return loadReplayEntry(replayHit).then(function (entry) {
+          if (entry) {
+            return new Response(entry.bytes, {
+              status: entry.status,
+              headers: { 'Content-Type': entry.contentType }
+            });
+          }
+          if (STRICT) return jsonResponse(404, {});
+          return nativeFetch(originalUrlForPassThrough(raw, base), init);
+        }, function () {
+          if (STRICT) return jsonResponse(404, {});
+          return nativeFetch(originalUrlForPassThrough(raw, base), init);
+        });
       }
       // A script can also fetch a captured non-XHR asset (image, model, font data...).
       // Serve it from the mirror so runtime loads work offline in every preset.
@@ -173,48 +262,74 @@ const RUNTIME_CODE = `/* Generic offline mirror runtime (generated). */
     if (!X || !X.prototype) return;
     var nativeOpen = X.prototype.open;
     var nativeSend = X.prototype.send;
+
+    // Populate a mirrored XHR result synchronously-ish (next tick) without a network hop.
+    function deliver(xhr, status, text) {
+      setTimeout(function () {
+        try {
+          var rt = xhr.responseType;
+          Object.defineProperty(xhr, 'readyState', { value: 4, configurable: true });
+          Object.defineProperty(xhr, 'status', { value: status, configurable: true });
+          Object.defineProperty(xhr, 'statusText', { value: status === 404 ? 'Not Found' : status === 403 ? 'Forbidden' : 'OK', configurable: true });
+          Object.defineProperty(xhr, 'responseText', { value: text, configurable: true });
+          Object.defineProperty(xhr, 'response', { value: rt === 'json' ? JSON.parse(text) : text, configurable: true });
+        } catch (e) {}
+        try { xhr.dispatchEvent(new Event('readystatechange')); } catch (e) {}
+        try { xhr.dispatchEvent(new Event('load')); } catch (e) {}
+        try { xhr.dispatchEvent(new Event('loadend')); } catch (e) {}
+        if (typeof xhr.onreadystatechange === 'function') { try { xhr.onreadystatechange(); } catch (e) {} }
+        if (typeof xhr.onload === 'function') { try { xhr.onload(); } catch (e) {} }
+      }, 0);
+    }
+
     X.prototype.open = function (method, url) {
       this.__mirrorReq = { method: String(method || 'GET').toUpperCase(), url: String(url), args: arguments };
       return nativeOpen.apply(this, arguments);
     };
     X.prototype.send = function () {
       var info = this.__mirrorReq;
+      var sendArgs = arguments;
       if (!info) return nativeSend.apply(this, arguments);
       var xhr = this;
-      var found = lookupXhr(info.method, info.url, document.baseURI || location.href);
+      var base = document.baseURI || location.href;
+      var found = lookupXhr(info.method, info.url, base);
       if (found.hit) {
         nativeOpen.call(this, info.method, localFileUrl(found.hit.p));
-        return nativeSend.apply(this, arguments);
+        return nativeSend.apply(this, sendArgs);
+      }
+      // A whole-family replay bundle answers the per-id detail requests offline.
+      var replayHit = replayResolve(info.method, info.url, base);
+      if (replayHit) {
+        var miss = function () {
+          if (STRICT) {
+            deliver(xhr, 404, '{}');
+            return;
+          }
+          nativeOpen.call(xhr, info.method, originalUrlForPassThrough(info.url, base));
+          nativeSend.apply(xhr, sendArgs);
+        };
+        loadReplayEntry(replayHit).then(function (entry) {
+          if (!entry) return miss();
+          var text = '';
+          try { text = new TextDecoder().decode(entry.bytes); } catch (e) { text = ''; }
+          deliver(xhr, entry.status, text);
+        }, miss);
+        return undefined;
       }
       // Serve a captured non-XHR asset requested over XHR, like the fetch path above.
-      var resourceRel = lookupResourceByRaw(info.url, document.baseURI || location.href);
+      var resourceRel = lookupResourceByRaw(info.url, base);
       if (resourceRel) {
         nativeOpen.call(this, info.method, localFileUrl(resourceRel));
-        return nativeSend.apply(this, arguments);
+        return nativeSend.apply(this, sendArgs);
       }
       if (STRICT) {
         var status = (info.method === 'GET' || info.method === 'HEAD') ? 404 : 403;
         var text = status === 403 ? JSON.stringify({ ok: false, error: 'This request is not available in the offline mirror.' }) : '{}';
-        setTimeout(function () {
-          try {
-            var rt = xhr.responseType;
-            Object.defineProperty(xhr, 'readyState', { value: 4, configurable: true });
-            Object.defineProperty(xhr, 'status', { value: status, configurable: true });
-            Object.defineProperty(xhr, 'statusText', { value: status === 404 ? 'Not Found' : 'Forbidden', configurable: true });
-            Object.defineProperty(xhr, 'responseText', { value: text, configurable: true });
-            Object.defineProperty(xhr, 'response', { value: rt === 'json' ? JSON.parse(text) : text, configurable: true });
-          } catch (e) {}
-          try { xhr.dispatchEvent(new Event('readystatechange')); } catch (e) {}
-          try { xhr.dispatchEvent(new Event('load')); } catch (e) {}
-          try { xhr.dispatchEvent(new Event('loadend')); } catch (e) {}
-          if (typeof xhr.onreadystatechange === 'function') { try { xhr.onreadystatechange(); } catch (e) {} }
-          if (typeof xhr.onload === 'function') { try { xhr.onload(); } catch (e) {} }
-        }, 0);
+        deliver(this, status, text);
         return undefined;
       }
-      var passUrl = originalUrlForPassThrough(info.url, document.baseURI || location.href);
-      nativeOpen.call(this, info.method, passUrl);
-      return nativeSend.apply(this, arguments);
+      nativeOpen.call(this, info.method, originalUrlForPassThrough(info.url, base));
+      return nativeSend.apply(this, sendArgs);
     };
   })();
 
@@ -249,7 +364,8 @@ const RUNTIME_CODE = `/* Generic offline mirror runtime (generated). */
             next &&
             (next.protocol === 'http:' || next.protocol === 'https:') &&
             next.origin === location.origin &&
-            !isKnownLocalPath(next.pathname)
+            !isKnownLocalPath(next.pathname) &&
+            !isAllowedRoute(next.pathname)
           ) {
             location.href = ORIGIN + stripBase(next.pathname) + next.search + next.hash;
             return undefined;

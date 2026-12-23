@@ -147,6 +147,58 @@ function assertRemoteRulesScoped(rules) {
   }
 }
 
+/**
+ * Normalize the `replay` block: compile each request family's discovery pattern and
+ * validate its URL template. Returns null when no replay family is declared.
+ */
+function normalizeReplay(raw) {
+  if (!raw || !raw.requests || !raw.requests.length) return null;
+  const requests = raw.requests.map((request, index) => {
+    const where = `replay.requests[${index}]`;
+    const discover = request.discover || {};
+    let linksSrc = null;
+    if (discover.links) {
+      if (!discover.links.startsWith('re:')) {
+        throw new Error(`${where}.discover.links must be a "re:" regex with capture groups`);
+      }
+      linksSrc = discover.links.slice(3);
+      try {
+        new RegExp(linksSrc);
+      } catch (e) {
+        throw new Error(`${where}.discover.links is not a valid regular expression: ${e.message}`);
+      }
+    }
+    const urls = [...(discover.urls || [])];
+    const ids = [...(discover.ids || [])];
+    if (!linksSrc && !ids.length && !urls.length) {
+      throw new Error(`${where}.discover needs one of: links (regex), ids, urls`);
+    }
+    let routeSrc = null;
+    if (request.route) {
+      if (!request.route.startsWith('re:')) {
+        throw new Error(`${where}.route must be a "re:" regex`);
+      }
+      routeSrc = request.route.slice(3);
+      try {
+        new RegExp(routeSrc);
+      } catch (e) {
+        throw new Error(`${where}.route is not a valid regular expression: ${e.message}`);
+      }
+    }
+    return {
+      id: request.id || `replay:${index}`,
+      urlTemplate: request.url,
+      method: String(request.method || 'GET').toUpperCase(),
+      keyParams: request.keyParams ? [...request.keyParams] : null,
+      linksSrc,
+      ids,
+      urls,
+      routeSrc,
+    };
+  });
+  return { requests };
+}
+
 function normalizeTransforms(raw) {
   return (raw || []).map((t, index) => {
     const where = `transforms[${index}]`;
@@ -238,6 +290,7 @@ export async function resolveConfig(document, { baseDir = '.', inputUrl, statFil
     rules,
     replace: await compileReplace(raw.replace, { baseDir, origin, statFile }),
     transforms: normalizeTransforms(raw.transforms),
+    replay: normalizeReplay(raw.replay),
     limits: { maxFileBytes: raw.limits?.maxFileBytes, maxTotalBytes: raw.limits?.maxTotalBytes },
     baseDir,
   };

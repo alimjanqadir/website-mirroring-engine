@@ -32,5 +32,16 @@
       },
       "then": "remote"
     }
-  ]
+  ],
+  "replay": {
+    "requests": [
+      {
+        "id": "pc-app-detail",
+        "url": "/api/pc.php?a=app&id={id}",
+        "keyParams": ["a", "id"],
+        "route": "re:^(?:/pc)?/(?:game|soon)/[A-Za-z0-9_-]+$",
+        "discover": { "links": "re:/(?:pc/)?(?:game|soon)/([A-Za-z0-9_-]+)" }
+      }
+    ]
+  }
 }

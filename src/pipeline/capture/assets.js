@@ -177,7 +177,21 @@ export async function completeAssets(session, request) {
             });
             if (rec) newRecords.push(rec);
           } catch (e) {
-            session.errors.push({ stage: 'asset-completion', url: cand.url, type: cand.type, message: e.message, requiredLocal: true });
+            // A `fetch`-typed candidate exists only because static analysis found a
+            // programmatic `fetch(...)`/`new Request(...)` literal (see extractJsFetchTargets).
+            // The browser may never have issued it (e.g. a click handler), and such an
+            // endpoint can legitimately be un-capturable offline — an auth/OAuth URL that
+            // 302s off-origin, for instance. The runtime serves fetch/xhr dynamically and
+            // degrades gracefully when a target is absent, so a speculative miss is a
+            // warning, not a broken clone. Markup-referenced assets stay fatal (S6): they
+            // are statically rewritten and a miss there really does break the page.
+            session.errors.push({
+              stage: 'asset-completion',
+              url: cand.url,
+              type: cand.type,
+              message: e.message,
+              requiredLocal: cand.type === 'fetch' ? false : true,
+            });
           }
         })
       )

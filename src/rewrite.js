@@ -155,12 +155,18 @@ function looksLikeHttpOrRoot(value) {
 function isRelativeAssetReference(value, baseUrl) {
   if (!value || value.startsWith('//') || SKIP_PROTOCOL.test(value)) return false;
   if (/^[a-z][a-z0-9+.-]*:/i.test(value)) return false; // some other absolute scheme
+  let resolved;
   try {
-    const resolved = new URL(value, baseUrl).href;
-    return inferTypeFromUrl(resolved) !== 'other' || isDataAssetUrl(resolved);
+    resolved = new URL(value, baseUrl);
   } catch {
     return false;
   }
+  // A value that does not change the base's path names no file of its own: a bare query
+  // (`?v=`), a fragment (`#x`), or control-only text the URL parser strips. Resolving such a
+  // value inherits the referencing script's own path and extension, wrongly rewriting e.g.
+  // `'?'` into the script's URL. Those are never asset references.
+  if (resolved.pathname === new URL(baseUrl).pathname) return false;
+  return inferTypeFromUrl(resolved.href) !== 'other' || isDataAssetUrl(resolved.href);
 }
 
 function rewriteCssValue(value, baseUrl, ctx) {

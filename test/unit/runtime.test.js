@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { buildRuntimeScript } from '../../src/domain/runtime/generate.js';
 import { canonicalPageKey, canonicalizeUrl, encodePairs } from '../../src/domain/url.js';
+import { replayRequestKey } from '../../src/domain/replay.js';
 
 /**
  * S8 — the browser runtime must compute exactly the same canonical keys as the build.
@@ -27,13 +28,13 @@ function extractRuntimeUrlFunctions() {
   assert.ok(start >= 0 && end > start, 'generated runtime must embed the shared URL functions');
   const source = SCRIPT.slice(start, end);
   return vm.runInNewContext(
-    `${source}\n;({ encodePairs: encodePairs, canonicalizeUrl: canonicalizeUrl, canonicalPageKey: canonicalPageKey });`,
+    `${source}\n;({ encodePairs: encodePairs, canonicalizeUrl: canonicalizeUrl, canonicalPageKey: canonicalPageKey, replayRequestKey: replayRequestKey });`,
     { URL, URLSearchParams }
   );
 }
 
 test('S8: the runtime embeds the domain URL functions verbatim', () => {
-  for (const fn of [encodePairs, canonicalizeUrl, canonicalPageKey]) {
+  for (const fn of [encodePairs, canonicalizeUrl, canonicalPageKey, replayRequestKey]) {
     const source = String(fn).replace(/^export\s+/, '');
     assert.ok(SCRIPT.includes(source), `${fn.name} source must be embedded verbatim`);
   }
@@ -63,5 +64,20 @@ test('S8: runtime keys equal build keys for a canonicalization corpus', () => {
 
   for (const search of ['', '?b=2&a=1', '?a=2&a=1', '?q=%20x']) {
     assert.equal(rt.encodePairs(search), encodePairs(search), `encodePairs(${search})`);
+  }
+
+  const replayCases = [
+    ['GET', 'https://example.com/api/pc.php?a=app&id=PPSA95454', ['a', 'id']],
+    ['GET', 'https://example.com/api/pc.php?a=app&id=PPSA95454&v=9f3', ['a', 'id']],
+    ['GET', 'https://example.com/api/pc.php?id=7&a=app', ['a', 'id']],
+    ['GET', 'https://example.com/data.json', null],
+    ['POST', 'https://example.com/api/x', []],
+  ];
+  for (const [method, url, params] of replayCases) {
+    assert.equal(
+      rt.replayRequestKey(method, url, params),
+      replayRequestKey(method, url, params),
+      `replayRequestKey(${method} ${url})`
+    );
   }
 });

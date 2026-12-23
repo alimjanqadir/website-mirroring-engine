@@ -136,6 +136,41 @@ export const configSchema = {
         maxTotalBytes: { type: 'integer', minimum: 0 },
       },
     },
+    // Compile a whole family of requests (one detail endpoint, called once per id)
+    // into a single local bundle, and replay each response when the page requests it —
+    // so thousands of detail routes work offline without capturing a page each.
+    replay: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        requests: {
+          type: 'array',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['url'],
+            properties: {
+              id: { type: 'string', minLength: 1 },
+              url: { type: 'string', minLength: 1 },
+              method: { type: 'string', minLength: 1 },
+              keyParams: { type: 'array', items: { type: 'string', minLength: 1 } },
+              // Client routes that render from this bundle and must therefore stay local
+              // instead of being bounced to the live origin (e.g. re:^/game/[\\w-]+$).
+              route: { type: 'string', minLength: 1 },
+              discover: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  links: { type: 'string', minLength: 1 },
+                  ids: { type: 'array', items: { type: 'string', minLength: 1 } },
+                  urls: { type: 'array', items: { type: 'string', minLength: 1 } },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
   },
 };
 

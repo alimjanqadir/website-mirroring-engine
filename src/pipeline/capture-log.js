@@ -63,6 +63,16 @@ export function serializeCaptureLog(crawl, { inputUrl, origin } = {}) {
       headers: record.headers || {},
       bodyBase64: encodeBody(record.body),
     })),
+    replay: (crawl.replay || []).map((record) => ({
+      familyIndex: record.familyIndex,
+      key: record.key,
+      url: record.url,
+      method: record.method,
+      status: record.status,
+      contentType: record.contentType,
+      headers: record.headers || {},
+      bodyBase64: encodeBody(record.body),
+    })),
     apiEndpoints: [...(crawl.apiEndpoints || [])],
     decisions: (crawl.decisions || []).map((d) => ({ url: d.url, type: d.type, effect: d.effect })),
     warnings: [...(crawl.warnings || [])],
@@ -119,10 +129,22 @@ export function deserializeCaptureLog(log) {
     localPath: null,
   }));
 
+  const replay = (log.replay || []).map((record) => ({
+    familyIndex: record.familyIndex,
+    key: record.key,
+    url: record.url,
+    method: record.method || 'GET',
+    status: record.status,
+    contentType: record.contentType,
+    headers: record.headers || {},
+    body: decodeBody(record.bodyBase64),
+  }));
+
   return {
     pages,
     resources,
     xhr,
+    replay,
     pageAliases: new Map(),
     apiEndpoints: [...(log.apiEndpoints || [])],
     decisions: [...(log.decisions || [])],

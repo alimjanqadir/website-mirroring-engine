@@ -156,3 +156,45 @@ test('buildFromCaptureLog: non-local decisions are carried into the manifest', a
   assert.equal(manifest.stats.decisions, 1);
 });
 
+test('buildFromCaptureLog: a declared replay route emits a 404.html deep-link shell', async (t) => {
+  const root = await makeRoot(t, 'replay-shell');
+  const captureLog = await readCaptureLog(FIXTURE);
+  const rules = await normalizeRules(
+    {
+      preset: 'full',
+      replay: {
+        requests: [
+          {
+            id: 'game-detail',
+            url: '/api/game.php?id={id}',
+            keyParams: ['id'],
+            route: 're:^/game/[A-Za-z0-9_-]+$',
+            discover: { ids: ['1'] },
+          },
+        ],
+      },
+    },
+    { inputUrl: captureLog.inputUrl }
+  );
+  await buildFromCaptureLog(captureLog, { store: createFsStore(), rules, outDir: path.join(root, 'out') });
+
+  const tree = await readTree(path.join(root, 'out'));
+  assert.ok(tree.has('404.html'), `expected a 404.html shell in ${[...tree.keys()].sort().join(', ')}`);
+
+  // The shell is the site's entry page, rewritten so it boots the mirror runtime offline.
+  const shell = tree.get('404.html').toString('utf8');
+  assert.match(shell, /data-mirror-runtime/);
+  assert.match(shell, /href="\/style\.css"/);
+  assert.doesNotMatch(shell, /https:\/\/example\.com/);
+});
+
+test('buildFromCaptureLog: no 404.html shell without a declared replay route', async (t) => {
+  const root = await makeRoot(t, 'no-replay-shell');
+  const captureLog = await readCaptureLog(FIXTURE);
+  const rules = await normalizeRules({ preset: 'full' }, { inputUrl: captureLog.inputUrl });
+  await buildFromCaptureLog(captureLog, { store: createFsStore(), rules, outDir: path.join(root, 'out') });
+
+  const tree = await readTree(path.join(root, 'out'));
+  assert.ok(!tree.has('404.html'), 'a plain mirror must not add a fallback shell');
+});
+

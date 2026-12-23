@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { extractHtmlUrls, extractJsFetchTargets, extractJsUrls, rewriteHtmlText } from '../../src/rewrite.js';
+import { extractHtmlUrls, extractJsFetchTargets, extractJsUrls, rewriteHtmlText, rewriteJsText } from '../../src/rewrite.js';
 import { canonicalPageKey, canonicalizeUrl } from '../../src/util.js';
 
 const ORIGIN = 'https://site.example.com';
@@ -113,4 +113,31 @@ test('extractJsFetchTargets: only programmatic fetch/Request targets are collect
   assert.ok(!urls.includes('https://site.example.com/assets/img/not-fetched.png'));
   // An array that is never fetched (no `fetch` in the iteration callback) is ignored.
   assert.ok(!urls.includes('https://site.example.com/assets/img/unused.png'));
+});
+
+test('rewriteJsText: leaves a query-only string literal untouched', () => {
+  const ctx = makeCtx();
+  // A bare `'?'`/`'?v='` resolves against the script URL and would otherwise inherit the
+  // script's own path and `.js` extension, corrupting it into the script's URL.
+  const js = "const u = location.pathname + (q.toString() ? '?v=' + q : '');";
+  const out = rewriteJsText(js, 'https://site.example.com/assets/site.js', ctx);
+  assert.equal(out, js);
+});
+
+test('rewriteJsText: leaves a separator-only literal untouched', () => {
+  const ctx = makeCtx();
+  // The URL parser strips C0 control characters, so `'\u001f'` resolves to the script URL
+  // itself and must not be rewritten either.
+  const js = "const key = (s) => lang + '\\u001f' + s;";
+  const out = rewriteJsText(js, 'https://site.example.com/assets/site.js', ctx);
+  assert.equal(out, js);
+});
+
+test('rewriteJsText: rewrites a relative asset literal that moved', () => {
+  const canonical = canonicalizeUrl('https://site.example.com/assets/logo.png');
+  const ctx = makeCtx({
+    resources: [{ canonical, localPath: '_mirror/assets/abc.png', contentType: 'image/png' }],
+  });
+  const out = rewriteJsText("img.src = 'assets/logo.png';", 'https://site.example.com/app.js', ctx);
+  assert.match(out, /img\.src = "\/_mirror\/assets\/abc\.png"/);
 });

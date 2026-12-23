@@ -81,6 +81,7 @@ export function serializeRulesForManifest(config) {
     rules: (config.rules || []).map((rule) => ({ id: rule.id, when: rule.when, then: rule.then })),
     replace: (config.replace || []).map(serializeReplaceEntry),
     transforms: config.transforms,
+    replay: config.replay,
     limits: config.limits,
   };
 }

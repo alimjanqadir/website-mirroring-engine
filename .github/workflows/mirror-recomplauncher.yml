@@ -1,15 +1,20 @@
 # Mirrors https://recomplauncher.com/ and publishes the result to GitHub Pages.
 #
-# Scope (recomplauncher.rules.json): the `minimal` preset plus a frontier that
-# skips the ~3,600 server-rendered /game/<slug> detail pages. recomplauncher is a
-# JSON-driven site: its catalog and browse routes (/ , /all , /pc , /games , ...)
-# render client-side from a handful of JSON files, and the runtime maps those
-# absolute-path fetch/XHR calls (e.g. /pc-catalog-web.json) to the localized copy.
-# Capturing the shell + JSON therefore reproduces the catalog offline without
-# crawling every game page (which timed out on a runner). Individual game links
-# fall back to the live origin. Third-party stylesheets/fonts (Google Fonts) are
-# kept remote via a user rule so the engine does not try to localize a CDN it
-# cannot own; the site's own same-origin assets stay local.
+# Scope (recomplauncher.rules.json): the `minimal` preset plus a scoped frontier.
+# recomplauncher is a JSON-driven site: its catalog and browse routes (/ , /all ,
+# /pc , /games , ...) server-render, and the runtime maps the same-origin
+# fetch/XHR calls (e.g. /pc-catalog-web.json) to the localized copy.
+#
+# Detail pages (/game/<id>, /soon/<id>, /pc/game/<id>) are NOT crawled one by one.
+# They share one template and hydrate from one per-id endpoint,
+# /api/pc.php?a=app&id=<id>, so the config declares it as a `replay.requests`
+# family. At build time the engine harvests every id from the already-catalogued
+# links and compiles the family into a single JSON bundle under _mirror/replay/ ;
+# at runtime the client answers the matching fetch/XHR from that bundle. This
+# reproduces thousands of detail routes offline without a page per route.
+# Third-party stylesheets/fonts (Google Fonts) are kept remote via a user rule so
+# the engine does not try to localize a CDN it cannot own; the site's own
+# same-origin assets stay local.
 #
 # Triggering:
 #   * workflow_dispatch — a manual run always rebuilds (`force` defaults to true).

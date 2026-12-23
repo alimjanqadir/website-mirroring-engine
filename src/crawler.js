@@ -13,7 +13,8 @@ import {
   planSeeds,
   planSitemapEntries,
 } from './pipeline/discover.js';
-import { canonicalPageKey, contentTypeOf, isHtmlContentType, urlInfo } from './util.js';
+import { canonicalPageKey, contentTypeOf, isHtmlContentType, isTextContentType, urlInfo } from './util.js';
+import { replayRequestKey } from './domain/replay.js';
 
 const STATIC_REUSABLE_TYPES = new Set(['script', 'stylesheet', 'image', 'font', 'media']);
 
@@ -126,6 +127,7 @@ export class MirrorCrawler {
     this.resources = [];
     this.xhrIndex = new Map();
     this.xhr = [];
+    this.replay = [];
     this.apiEndpoints = new Set();
     this.clickedLinks = new Set();
     this.clickedCount = 0;
@@ -476,10 +478,22 @@ export class MirrorCrawler {
       let resp;
       let body;
       try {
-        if (resolved.canonical !== originalCanonical) {
-          resp = await this.fetchViaContext(resolved.canonical, req);
-        } else {
-          resp = await route.fetch({ timeout: this.rules.pages.timeoutMs, maxRedirects: 8 });
+        // A mirror walks hundreds of live requests; transient resets and stalls are
+        // routine. Retry a couple of times with backoff before declaring a resource
+        // un-capturable, so one flaky connection does not fail the whole build.
+        for (let attempt = 0; ; attempt++) {
+          try {
+            if (resolved.canonical !== originalCanonical) {
+              resp = await this.fetchViaContext(resolved.canonical, req);
+            } else {
+              resp = await route.fetch({ timeout: this.rules.pages.timeoutMs, maxRedirects: 8 });
+            }
+            break;
+          } catch (e) {
+            if (attempt >= 2) throw e;
+            await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+            state.lastActivity = Date.now();
+          }
         }
         body = await resp.body();
       } catch (e) {
@@ -828,12 +842,14 @@ export class MirrorCrawler {
       }
 
       await this.completeAssets(this.context);
+      await this.harvestReplay(this.context);
 
       return {
         pages: [...this.pages.values()],
         pageAliases: this.pageAliases,
         resources: this.resources,
         xhr: this.xhr,
+        replay: this.replay,
         apiEndpoints: [...this.apiEndpoints].sort(),
         decisions: this.decisions,
         errors: this.errors,
@@ -879,5 +895,114 @@ export class MirrorCrawler {
       const resp = await context.request.get(url, { timeout, failOnStatusCode: false });
       return { url: resp.url(), status: resp.status(), headers: resp.headers(), body: await resp.body() };
     });
+  }
+
+  // ---- replay bundle harvest ------------------------------------------------
+
+  /**
+   * Every captured body that is text, so a `discover.links` regex can be applied
+   * uniformly to pages, static resources and cached requests.
+   */
+  *capturedTexts() {
+    for (const page of this.pages.values()) if (page.html) yield page.html;
+    for (const record of this.resources) {
+      if (isTextContentType(record.contentType)) yield record.body.toString('utf8');
+    }
+    for (const record of this.xhr) {
+      if (isTextContentType(record.contentType)) yield record.body.toString('utf8');
+    }
+  }
+
+  /** Fill a replay URL template, replacing `{id}` with the discovered id. */
+  applyReplayTemplate(template, id) {
+    return template.replace(/\{id\}/g, encodeURIComponent(id));
+  }
+
+  /**
+   * Compile a whole family of detail requests into one replay bundle (spec: `replay`).
+   *
+   * A site with thousands of same-template detail routes (e.g. `/game/<id>`) requests a
+   * per-id endpoint when the page renders. Instead of rendering every route, discover the
+   * ids from links already present on the mirrored pages, fetch each request once, and hand
+   * the responses back to the build so it can fold them into a single local bundle the
+   * runtime replays — no detail page is captured.
+   */
+  async harvestReplay(context) {
+    const replay = this.rules.replay;
+    if (!replay || !replay.requests.length) return;
+    for (const [familyIndex, family] of replay.requests.entries()) {
+      const ids = new Set(family.ids);
+      if (family.linksSrc) {
+        const re = new RegExp(family.linksSrc, 'g');
+        for (const text of this.capturedTexts()) {
+          re.lastIndex = 0;
+          let m;
+          while ((m = re.exec(text)) !== null) {
+            const id = m[1] !== undefined ? m[1] : m[0];
+            if (id) ids.add(id);
+            if (re.lastIndex === m.index) re.lastIndex += 1;
+          }
+        }
+      }
+      const targets = new Set();
+      for (const id of ids) {
+        const filled = this.applyReplayTemplate(family.urlTemplate, id);
+        if (filled) targets.add(filled);
+      }
+      for (const url of family.urls) targets.add(url);
+      const ordered = [...targets].filter(Boolean).sort();
+      const seenKeys = new Set();
+      const unique = [];
+      for (const raw of ordered) {
+        let url;
+        try {
+          url = new URL(raw, this.origin).href;
+        } catch {
+          continue;
+        }
+        const key = replayRequestKey(family.method, url, family.keyParams);
+        if (!key || seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        unique.push({ url, key });
+      }
+      // Fetch the family concurrently: it can hold thousands of ids, and a sequential
+      // loop would make the feature unusable on exactly the sites it targets.
+      const workers = Math.min(this.concurrency, unique.length);
+      let cursor = 0;
+      const fetchOne = async () => {
+        while (cursor < unique.length) {
+          const { url, key } = unique[cursor++];
+          let resp;
+          try {
+            resp = await context.request.fetch(url, {
+              method: family.method,
+              timeout: this.rules.pages.timeoutMs,
+              maxRedirects: 8,
+              failOnStatusCode: false,
+            });
+          } catch (e) {
+            this.warnings.push(`replay harvest failed for ${url}: ${e.message}`);
+            continue;
+          }
+          if (resp.status() >= 400) {
+            this.warnings.push(`replay harvest got HTTP ${resp.status()} for ${url}`);
+            continue;
+          }
+          const body = await resp.body();
+          this.accountBytes(0, body.length, url);
+          this.replay.push({
+            familyIndex,
+            key,
+            url,
+            method: family.method,
+            status: resp.status(),
+            contentType: lowerHeaders(resp.headers())['content-type'] || 'application/json; charset=utf-8',
+            headers: lowerHeaders(resp.headers()),
+            body,
+          });
+        }
+      };
+      await Promise.all(Array.from({ length: workers }, fetchOne));
+    }
   }
 }
