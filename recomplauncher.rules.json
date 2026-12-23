@@ -33,6 +33,26 @@
       "then": "remote"
     }
   ],
+  "transforms": [
+    {
+      "match": "re:.",
+      "resourceTypes": ["document"],
+      "find": "location\\.hostname",
+      "replace": "\"recomplauncher.com\""
+    },
+    {
+      "match": "**/site.js",
+      "resourceTypes": ["script"],
+      "find": "location\\.hostname",
+      "replace": "\"recomplauncher.com\""
+    },
+    {
+      "match": "**/site.js",
+      "resourceTypes": ["script"],
+      "find": "location\\.pathname",
+      "replace": "(location.pathname.replace(/^\\/website-mirroring-engine/,'')||'/')"
+    }
+  ],
   "replay": {
     "requests": [
       {

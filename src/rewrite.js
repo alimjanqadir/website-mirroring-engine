@@ -154,6 +154,11 @@ function looksLikeHttpOrRoot(value) {
  */
 function isRelativeAssetReference(value, baseUrl) {
   if (!value || value.startsWith('//') || SKIP_PROTOCOL.test(value)) return false;
+  // A URL reference never contains raw whitespace or HTML markup. Without this guard a
+  // markup string (e.g. `document.write("<link rel=\"stylesheet\" href=\"/a.css\">")`)
+  // resolves against the base to a path that merely *ends* in a known extension, so the
+  // whole markup literal gets turned into an encoded absolute URL and corrupted.
+  if (/[\s<>]/.test(value)) return false;
   if (/^[a-z][a-z0-9+.-]*:/i.test(value)) return false; // some other absolute scheme
   let resolved;
   try {

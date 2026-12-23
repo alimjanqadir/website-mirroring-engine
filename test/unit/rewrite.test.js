@@ -133,6 +133,18 @@ test('rewriteJsText: leaves a separator-only literal untouched', () => {
   assert.equal(out, js);
 });
 
+test('rewriteJsText: leaves an HTML-markup string literal untouched', () => {
+  const ctx = makeCtx();
+  // A `document.write("<link ...href=\"/a.css\">")` literal resolves (via the URL parser)
+  // to a path ending in `.css`, which previously made the whole markup string look like a
+  // relative asset reference and get rewritten into an encoded absolute URL.
+  const js =
+    'document.write("<link rel=\\"stylesheet\\" href=\\"/assets/store.css?v=3\\">");\n' +
+    'document.write(\'<script src="/assets/store.js"><\\/script>\');';
+  const out = rewriteJsText(js, 'https://site.example.com/assets/site.js', ctx);
+  assert.equal(out, js);
+});
+
 test('rewriteJsText: rewrites a relative asset literal that moved', () => {
   const canonical = canonicalizeUrl('https://site.example.com/assets/logo.png');
   const ctx = makeCtx({
