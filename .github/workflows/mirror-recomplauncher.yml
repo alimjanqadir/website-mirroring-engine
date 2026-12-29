@@ -18,9 +18,10 @@
 #
 # Triggering:
 #   * workflow_dispatch — a manual run always rebuilds (`force` defaults to true).
-#   * schedule          — every 6h the site's catalog JSON is hashed and the mirror
-#                         is only rebuilt when that fingerprint changed, so the
-#                         published copy tracks the catalog without busy-work.
+#   * schedule          — as often as GitHub allows (5 min). Each tick only hashes
+#                         the site's catalog JSON and the expensive mirror job runs
+#                         only when that fingerprint changed, so the published copy
+#                         tracks the catalog without busy-work.
 #
 # The engine only ever runs here (a GitHub runner), never on the developer's box:
 # the origin is slow to reach from some networks but fast from CI.
@@ -35,7 +36,7 @@ on:
         type: boolean
         default: true
   schedule:
-    - cron: '17 */6 * * *'
+    - cron: '*/5 * * * *'
 
 permissions:
   contents: read
