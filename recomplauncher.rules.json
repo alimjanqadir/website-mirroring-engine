@@ -3,6 +3,7 @@
   "preset": "minimal",
   "pages": {
     "followLinks": false,
+    "skipRemoteMedia": true,
     "seeds": [
       "/",
       "/all",
@@ -35,24 +36,18 @@
   ],
   "transforms": [
     {
-      "match": "re:.",
-      "resourceTypes": ["document"],
-      "find": "location\\.hostname",
-      "replace": "\"recomplauncher.com\""
-    },
-    {
-      "match": "**/site.js",
-      "resourceTypes": ["script"],
-      "find": "location\\.hostname",
-      "replace": "\"recomplauncher.com\""
-    },
-    {
       "match": "**/site.js",
       "resourceTypes": ["script"],
       "find": "location\\.pathname",
       "replace": "(location.pathname.replace(/^\\/website-mirroring-engine/,'')||'/')"
     }
   ],
+  "restoreOriginHostname": {
+    "scripts": [
+      "re:^https://(?:[a-z0-9-]+\\.)*recomplauncher\\.com/assets/(?:design|hub-ext|site|spons|store)\\.js(?:\\?|$)"
+    ],
+    "inlinePages": ["re:^https://(?:[a-z0-9-]+\\.)*recomplauncher\\.com/"]
+  },
   "replay": {
     "requests": [
       {
@@ -60,7 +55,45 @@
         "url": "/api/pc.php?a=app&id={id}",
         "keyParams": ["a", "id"],
         "route": "re:^(?:/pc)?/(?:game|soon)/[A-Za-z0-9_-]+$",
-        "discover": { "links": "re:/(?:pc/)?(?:game|soon)/([A-Za-z0-9_-]+)" }
+        "discover": { "catalog": { "url": "/pc-catalog-web.json", "collection": "apps", "field": "id" } }
+      },
+      {
+        "id": "pc-app-game",
+        "url": "/api/pc.php?a=game&id={id}",
+        "keyParams": ["a", "id"],
+        "route": "re:^(?:/pc)?/games/[a-z0-9-]+$",
+        "discover": { "catalog": { "url": "/pc-catalog-web.json", "collection": "titles", "field": "id" } }
+      },
+      {
+        "id": "pc-app-readme",
+        "url": "/api/pc.php?a=readme&id={id}",
+        "expectedError": { "status": 503, "jsonFields": { "ok": false } },
+        "keyParams": ["a", "id"],
+        "discover": { "catalog": { "url": "/pc-catalog-web.json", "collection": "apps", "field": "id" } }
+      },
+      {
+        "id": "pc-app-runs",
+        "url": "/api/pc.php?a=runs&id={id}",
+        "keyParams": ["a", "id"],
+        "discover": { "catalog": { "url": "/pc-catalog-web.json", "collection": "apps", "field": "id" } }
+      },
+      {
+        "id": "pc-app-download",
+        "url": "/api/pc.php?a=download&id={id}",
+        "keyParams": ["a", "id"],
+        "discover": { "catalog": { "url": "/pc-catalog-web.json", "collection": "apps", "field": "id" } }
+      },
+      {
+        "id": "pc-app-interest",
+        "url": "/api/pc.php?a=interest&id={id}",
+        "keyParams": ["a", "id"],
+        "discover": { "catalog": { "url": "/pc-catalog-web.json", "collection": "apps", "field": "id" } }
+      },
+      {
+        "id": "pc-app-backup",
+        "url": "/api/backup.php?id={id}",
+        "keyParams": ["id"],
+        "discover": { "catalog": { "url": "/pc-catalog-web.json", "collection": "apps", "field": "id", "whenTruthy": "backup" } }
       }
     ]
   }

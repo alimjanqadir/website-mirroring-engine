@@ -1,0 +1,32 @@
+{
+  "name": "recomplauncher-minimal",
+  "preset": "minimal",
+  "pages": {
+    "followLinks": false,
+    "seeds": ["/"]
+  },
+  "rules": [
+    {
+      "id": "third-party-fonts-and-styles-remote",
+      "when": {
+        "type": ["stylesheet", "font"],
+        "host": "re:^(?!(?:[a-z0-9-]+\\.)*recomplauncher\\.com$).+$"
+      },
+      "then": "remote"
+    }
+  ],
+  "transforms": [
+    {
+      "match": "**/site.js",
+      "resourceTypes": ["script"],
+      "find": "location\\.pathname",
+      "replace": "(location.pathname.replace(/^\\/website-mirroring-engine/,'')||'/')"
+    }
+  ],
+  "restoreOriginHostname": {
+    "scripts": [
+      "re:^https://(?:[a-z0-9-]+\\.)*recomplauncher\\.com/assets/(?:design|hub-ext|site|spons|store)\\.js(?:\\?|$)"
+    ],
+    "inlinePages": ["re:^https://(?:[a-z0-9-]+\\.)*recomplauncher\\.com/"]
+  }
+}

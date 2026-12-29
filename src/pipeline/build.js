@@ -89,7 +89,7 @@ export async function assembleMirrorFolder({
     runtimeSrc: `${basePath}_mirror/runtime.js`,
     strictOffline: isStrictOffline(rules),
   };
-  // A `replay` route is a client-rendered path (e.g. /game/<id>) with no page of its
+  // A `replay` route is a client-rendered path (e.g. /item/<id>) with no page of its
   // own; it needs a deep-link fallback shell (step 6b).
   const hasReplayRoutes = (rules.replay?.requests || []).some((r) => r.routeSrc);
   const usedPaths = createPathAllocator([
@@ -188,6 +188,7 @@ export async function assembleMirrorFolder({
     const replayRecords = capture.replay || [];
     const replayRoutes = [];
     const replayFamilies = {};
+    const replaySummary = [];
     for (const [familyIndex, family] of (rules.replay?.requests || []).entries()) {
       if (family.routeSrc) replayRoutes.push(family.routeSrc);
       const entries = replayRecords
@@ -221,12 +222,19 @@ export async function assembleMirrorFolder({
         };
       }
       const file = replayBundleName(familyIndex, family.id);
-      await store.writeFile(tmpDir, file, Buffer.from(JSON.stringify(bundle), 'utf8'));
-      replayFamilies[`${family.method} ${template.origin}${template.pathname}`] = {
+      const bundleBytes = Buffer.from(JSON.stringify(bundle), 'utf8');
+      await store.writeFile(tmpDir, file, bundleBytes);
+      replaySummary.push({ id: family.id, file, entries: entries.length, bytes: bundleBytes.length,
+        notFound: entries.filter((r) => r.status === 404 || r.status === 410).length });
+      // Several families can share one endpoint path (e.g. /api/items?kind=a vs kind=b);
+      // they are told apart at runtime by their fixed params, so keep a list per path
+      // instead of overwriting.
+      const familyKey = `${family.method} ${template.origin}${template.pathname}`;
+      (replayFamilies[familyKey] ||= []).push({
         keyParams: family.keyParams,
         fixedParams,
         file,
-      };
+      });
     }
 
     // 6) write HTML pages
@@ -246,7 +254,7 @@ export async function assembleMirrorFolder({
       await store.writeFile(tmpDir, redirect.file, Buffer.from(redirectHtml(redirect.target), 'utf8'));
     }
 
-    // 6b) deep-link fallback shell. A `replay` route (e.g. /game/<id>) is rendered by
+    // 6b) deep-link fallback shell. A `replay` route (e.g. /item/<id>) is rendered by
     // the site's own client router from a replay bundle, so it has no page file of its
     // own. A static host cannot serve an unbounded set of paths, so emit the site's
     // entry page at the standard fallback slot (404.html on GitHub Pages): a direct
@@ -337,6 +345,11 @@ export async function assembleMirrorFolder({
       capturedBytes: capture.capturedBytes,
       requestsSeen: capture.requestsSeen,
     });
+    if (replaySummary.length) {
+      manifest.replay = replaySummary;
+      manifest.stats.replayEntries = replayRecords.length;
+      manifest.stats.writtenBytes += replaySummary.reduce((size, family) => size + family.bytes, 0);
+    }
     await store.writeFile(tmpDir, '_mirror/manifest.json', Buffer.from(JSON.stringify(manifest, null, 1), 'utf8'));
 
     // 10) commit atomically

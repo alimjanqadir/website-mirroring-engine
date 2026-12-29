@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { extractHtmlUrls, extractJsFetchTargets, extractJsUrls, rewriteHtmlText, rewriteJsText } from '../../src/rewrite.js';
+import * as acorn from 'acorn';
+import { extractHtmlUrls, extractJsFetchTargets, extractJsUrls, rewriteHtmlText, rewriteJsText, rewriteResourceContent } from '../../src/rewrite.js';
 import { canonicalPageKey, canonicalizeUrl } from '../../src/util.js';
 
 const ORIGIN = 'https://site.example.com';
 
-function makeCtx({ resources = [], pages = [] } = {}) {
+function makeCtx({ resources = [], pages = [], rules = {} } = {}) {
   const resourceIndex = new Map();
   for (const r of resources) {
     for (const key of r.keys || [r.canonical]) resourceIndex.set(key, r);
@@ -15,12 +16,37 @@ function makeCtx({ resources = [], pages = [] } = {}) {
   return {
     origin: ORIGIN,
     basePath: '/',
-    rules: { replace: [] },
+    rules: { replace: [], ...rules },
     resourceIndex,
     pages: pageMap,
     runtimeSrc: '/_mirror/runtime.js',
     strictOffline: false,
   };
+}
+
+// Hostname restoration is opt-in: a config must name the scripts (by their original
+// captured URL) that gate on `location.hostname`, and the pages whose inline scripts may.
+// `rewriteJsText` takes the resulting decision directly; the entry points below
+// (`rewriteResourceContent`, `rewriteHtmlText`) derive it from the config.
+const SITE_JS = 'https://site.example.com/assets/site.js';
+const SELECT_SITE_JS = ['re:^https://site\\.example\\.com/assets/site\\.js(?:\\?|$)'];
+const HOSTNAME_ON = { restoreHostname: true };
+
+function hostnameCtx(scripts = SELECT_SITE_JS) {
+  return makeCtx({ rules: { restoreOriginHostname: { scripts } } });
+}
+
+function rewriteScript(body, url, ctx) {
+  const out = rewriteResourceContent({ body, contentType: 'application/javascript', url, resourceType: 'script', ctx, rules: ctx.rules });
+  return out.toString('utf8');
+}
+
+// A transformed write-target fixture must still parse; a substring assertion alone
+// would miss a syntax regression such as rewriting a `for...of` assignment target.
+function assertParses(js) {
+  assert.doesNotThrow(() =>
+    acorn.parse(js, { ecmaVersion: 'latest', sourceType: 'script', allowReturnOutsideFunction: true })
+  );
 }
 
 test('rewriteHtmlText: rewrites a resource reference that moved to a new path', () => {
@@ -157,6 +183,141 @@ test('extractJsUrls: collects URLs from HTML-markup string literals', () => {
   const urls = extractJsUrls(js, 'https://site.example.com/assets/site.js');
   assert.ok(urls.includes('https://site.example.com/assets/a.css'));
   assert.ok(urls.includes('https://site.example.com/assets/img/b.png'));
+});
+
+test('rewriteJsText: restores the origin hostname when asked', () => {
+  const ctx = makeCtx();
+  // The mirror answers `location.hostname` with its own host (localhost, a project page...),
+  // so a hostname gate would read false and skip the whole client layer it guards.
+  const js = "if (!/(^|\\.)site\\./i.test(location.hostname)) return;\nconst hub = location.hostname === 'site.example.com';";
+  const out = rewriteJsText(js, SITE_JS, ctx, HOSTNAME_ON);
+  assert.match(out, /test\("site\.example\.com"\)/);
+  assert.match(out, /const hub = "site\.example\.com" === 'site\.example\.com'/);
+  assert.doesNotMatch(out, /location\.hostname/);
+  assertParses(out);
+});
+
+test('rewriteJsText: restores the hostname through a window/self prefix', () => {
+  const ctx = makeCtx();
+  const js = "const a = window.location.hostname, b = self.location.hostname;";
+  const out = rewriteJsText(js, SITE_JS, ctx, HOSTNAME_ON);
+  assert.equal(out, 'const a = "site.example.com", b = "site.example.com";');
+  assertParses(out);
+});
+
+test('rewriteJsText: hostname restoration is off by default', () => {
+  const ctx = makeCtx();
+  const js = "if (!/(^|\\.)site\\./i.test(location.hostname)) return;";
+  const out = rewriteJsText(js, SITE_JS, ctx);
+  assert.equal(out, js);
+});
+
+test('rewriteResourceContent: restores the hostname only for a script the config selects', () => {
+  const ctx = hostnameCtx(['re:^https://site\\.example\\.com/assets/design\\.js(?:\\?|$)']);
+  const body = 'const h = location.hostname;';
+  // A versioned URL on the selected path matches (patterns see the original captured URL).
+  assert.equal(rewriteScript(body, 'https://site.example.com/assets/design.js?v=16', ctx), 'const h = "site.example.com";');
+  // A sibling script the config does not name is left alone.
+  assert.equal(rewriteScript(body, 'https://site.example.com/assets/other.js', ctx), body);
+  // A resource on another host is not selected even if the path matches.
+  assert.equal(rewriteScript(body, 'https://cdn.example.com/assets/design.js?v=16', ctx), body);
+});
+
+test('rewriteResourceContent: no opt-in leaves a hostname read untouched', () => {
+  const ctx = makeCtx();
+  const out = rewriteScript('const h = location.hostname;', SITE_JS, ctx);
+  assert.equal(out, 'const h = location.hostname;');
+});
+
+test('rewriteJsText: leaves a hostname read on a shadowed parameter', () => {
+  const ctx = makeCtx();
+  // A naive spelling match would turn this into `return "site.example.com"`, hiding the
+  // caller's argument and changing behavior.
+  const js = 'function label(location) { return location.hostname; }';
+  const out = rewriteJsText(js, SITE_JS, ctx, HOSTNAME_ON);
+  assert.equal(out, js);
+  assertParses(out);
+});
+
+test('rewriteJsText: does not rewrite a for...of assignment target', () => {
+  const ctx = makeCtx();
+  // Substituting a literal here yields `for ("site.example.com" of names) {}` — invalid JS.
+  const js = 'for (location.hostname of names) {}';
+  const out = rewriteJsText(js, SITE_JS, ctx, HOSTNAME_ON);
+  assert.equal(out, js);
+  assertParses(out);
+});
+
+test('rewriteJsText: leaves a hostname that is written or read off another object', () => {
+  const ctx = makeCtx();
+  const js = "location.hostname = 'x';\nconst h = u.hostname, p = location.port;";
+  const out = rewriteJsText(js, SITE_JS, ctx, HOSTNAME_ON);
+  assert.equal(out, js);
+  assertParses(out);
+});
+
+test('rewriteJsText: a binding that appears after a use still shields the root', () => {
+  const ctx = makeCtx();
+  const js = "const h = location.hostname;\nvar location = { hostname: 'x' };";
+  const out = rewriteJsText(js, SITE_JS, ctx, HOSTNAME_ON);
+  assert.equal(out, js);
+});
+
+test('rewriteJsText: leaves an aliased read whose root is a local binding', () => {
+  const ctx = makeCtx();
+  const js = 'function f(globalThis) { return globalThis.location.hostname; }';
+  const out = rewriteJsText(js, SITE_JS, ctx, HOSTNAME_ON);
+  assert.equal(out, js);
+});
+
+test('rewriteJsText: does not rewrite a destructuring assignment target', () => {
+  const ctx = makeCtx();
+  const js = '[location.hostname] = xs;\n({ x: window.location.hostname } = obj);';
+  const out = rewriteJsText(js, SITE_JS, ctx, HOSTNAME_ON);
+  assert.equal(out, js);
+  assertParses(out);
+});
+
+test('rewriteJsText: a hostname inside a string or comment is not read', () => {
+  const ctx = makeCtx();
+  const js = "const s = 'location.hostname'; // location.hostname\n/* window.location.hostname */";
+  const out = rewriteJsText(js, SITE_JS, ctx, HOSTNAME_ON);
+  assert.equal(out, js);
+});
+
+test('rewriteResourceContent: the hostname opt-in does not disable URL-literal rewriting', () => {
+  const canonical = canonicalizeUrl('https://site.example.com/assets/logo.png');
+  const ctx = makeCtx({
+    resources: [{ canonical, localPath: '_mirror/assets/abc.png', contentType: 'image/png' }],
+    rules: { restoreOriginHostname: { scripts: SELECT_SITE_JS } },
+  });
+  const out = rewriteScript("img.src = 'logo.png';\nconst h = location.hostname;", SITE_JS, ctx);
+  assert.match(out, /img\.src = "\/_mirror\/assets\/abc\.png"/);
+  assert.match(out, /const h = "site\.example\.com"/);
+  assertParses(out);
+});
+
+test('rewriteHtmlText: restores the hostname in an inline script on a selected page', () => {
+  const ctx = makeCtx({ rules: { restoreOriginHostname: { inlinePages: ['re:^https://site\\.example\\.com/'] } } });
+  const html =
+    '<html><head><script>(function(){var d=document.documentElement,L=/(^|\\.)site\\./i.test(location.hostname);if(!L)d.classList.add("s4");})();</script></head><body></body></html>';
+  const out = rewriteHtmlText(html, 'https://site.example.com/', ctx);
+  assert.match(out, /"site\.example\.com"/);
+  assert.doesNotMatch(out, /location\.hostname/);
+});
+
+test('rewriteHtmlText: an inline script on an unselected page is untouched', () => {
+  const ctx = makeCtx({ rules: { restoreOriginHostname: { inlinePages: ['re:^https://other\\.example\\.com/'] } } });
+  const html = '<html><head><script>var h = location.hostname;</script></head><body></body></html>';
+  const out = rewriteHtmlText(html, 'https://site.example.com/', ctx);
+  assert.match(out, /location\.hostname/);
+});
+
+test('rewriteHtmlText: a hostname in an inline JSON script is not restored', () => {
+  const ctx = makeCtx({ rules: { restoreOriginHostname: { inlinePages: ['re:^https://site\\.example\\.com/'] } } });
+  const html = '<html><head><script type="application/json">{"h":"location.hostname"}</script></head><body></body></html>';
+  const out = rewriteHtmlText(html, 'https://site.example.com/', ctx);
+  assert.match(out, /location\.hostname/);
 });
 
 test('rewriteJsText: rewrites a relative asset literal that moved', () => {

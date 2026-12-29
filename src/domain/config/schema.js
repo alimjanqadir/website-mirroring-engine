@@ -92,6 +92,7 @@ export const configSchema = {
         maxPages: { type: 'integer', minimum: 1 },
         maxDepth: { type: 'integer', minimum: 0 },
         scroll: { type: 'boolean' },
+        skipRemoteMedia: { type: 'boolean' },
         settleMs: { type: 'integer', minimum: 0 },
         timeoutMs: { type: 'integer', minimum: 1 },
         sitemap: { type: 'boolean' },
@@ -128,6 +129,17 @@ export const configSchema = {
         },
       },
     },
+    // Opt-in: restore the captured origin hostname in the scripts (and, on selected
+    // pages, the inline scripts) that gate on `location.hostname`. A mirror is served
+    // from another host, so such a gate reads false and the layer it guards never runs.
+    restoreOriginHostname: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        scripts: { type: 'array', items: { type: 'string', minLength: 1 } },
+        inlinePages: { type: 'array', items: { type: 'string', minLength: 1 } },
+      },
+    },
     limits: {
       type: 'object',
       additionalProperties: false,
@@ -154,6 +166,16 @@ export const configSchema = {
               url: { type: 'string', minLength: 1 },
               method: { type: 'string', minLength: 1 },
               keyParams: { type: 'array', items: { type: 'string', minLength: 1 } },
+              expectedError: {
+                type: 'object', additionalProperties: false, required: ['status', 'jsonFields'],
+                properties: {
+                  status: { type: 'integer', minimum: 400, maximum: 599 },
+                  jsonFields: {
+                    type: 'object', minProperties: 1,
+                    additionalProperties: { type: ['string', 'number', 'boolean', 'null'] },
+                  },
+                },
+              },
               // Client routes that render from this bundle and must therefore stay local
               // instead of being bounced to the live origin (e.g. re:^/game/[\\w-]+$).
               route: { type: 'string', minLength: 1 },
@@ -162,6 +184,15 @@ export const configSchema = {
                 additionalProperties: false,
                 properties: {
                   links: { type: 'string', minLength: 1 },
+                  catalog: {
+                    type: 'object', additionalProperties: false, required: ['url', 'collection', 'field'],
+                    properties: {
+                      url: { type: 'string', minLength: 1 },
+                      collection: { type: 'string', minLength: 1 },
+                      field: { type: 'string', minLength: 1 },
+                      whenTruthy: { type: 'string', minLength: 1 },
+                    },
+                  },
                   ids: { type: 'array', items: { type: 'string', minLength: 1 } },
                   urls: { type: 'array', items: { type: 'string', minLength: 1 } },
                 },

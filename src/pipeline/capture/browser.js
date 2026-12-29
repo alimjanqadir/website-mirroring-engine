@@ -16,6 +16,7 @@ export async function captureSite({
   concurrency = 4,
   log = () => {},
   chromiumExecutable,
+  cacheDir,
   captureLogPath,
 }) {
   BrowserEnginePort.assert(browser);
@@ -26,6 +27,7 @@ export async function captureSite({
     concurrency,
     log,
     chromiumExecutable,
+    cacheDir,
   });
   capture.inputUrl = inputUrl;
   capture.origin = origin;

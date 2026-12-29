@@ -3,4 +3,5 @@ mirror-out/
 .tools/
 .tmp-tests/
 node_modules/
+.mirror-cache/
 *.log

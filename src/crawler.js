@@ -14,7 +14,8 @@ import {
   planSitemapEntries,
 } from './pipeline/discover.js';
 import { canonicalPageKey, contentTypeOf, isHtmlContentType, isTextContentType, urlInfo } from './util.js';
-import { replayRequestKey } from './domain/replay.js';
+import { matchesExpectedReplayError, replayRequestKey } from './domain/replay.js';
+import { createResponseCache } from './adapters/response-cache.js';
 
 const STATIC_REUSABLE_TYPES = new Set(['script', 'stylesheet', 'image', 'font', 'media']);
 
@@ -114,7 +115,8 @@ export function findChromiumExecutable() {
 }
 
 export class MirrorCrawler {
-  constructor({ inputUrl, origin, rules, concurrency = 4, log = () => {}, chromiumExecutable }) {
+  constructor({ inputUrl, origin, rules, concurrency = 4, log = () => {}, chromiumExecutable, cacheDir }) {
+    this.cache = cacheDir ? createResponseCache(cacheDir) : null;
     this.inputUrl = inputUrl;
     this.origin = origin;
     this.rules = rules;
@@ -305,18 +307,37 @@ export class MirrorCrawler {
     return record;
   }
 
-  async fetchViaContext(targetUrl, req) {
+  async fetchViaContext(targetUrl, req, conditional) {
     const method = req.method().toUpperCase();
     const headers = safeHeaderObject(req.headers());
     const data = method === 'GET' || method === 'HEAD' ? undefined : req.postDataBuffer() || undefined;
     return this.context.request.fetch(targetUrl, {
       method,
-      headers,
+      headers: { ...headers, ...conditional },
       data,
       timeout: this.rules.pages.timeoutMs,
       maxRedirects: 8,
       failOnStatusCode: false,
     });
+  }
+
+  async request(url, method, headers, fetchResponse) {
+    const load = async (conditions) => {
+      const resp = await fetchResponse(conditions);
+      try {
+        return { url: resp.url(), status: resp.status(), headers: lowerHeaders(resp.headers()), body: await resp.body() };
+      } finally {
+        await resp.dispose();
+      }
+    };
+    if (!this.cache || (await this.context.cookies(url)).length) return load({});
+    return this.cache.fetch(url, method, headers, load);
+  }
+
+  get(url, method = 'GET', timeout = this.rules.pages.timeoutMs) {
+    return this.request(url, method, {}, (headers) => this.context.request.fetch(url, {
+      method, headers, timeout, maxRedirects: 8, failOnStatusCode: false,
+    }));
   }
 
   async waitSettle(state, quietMs, timeoutMs) {
@@ -449,7 +470,9 @@ export class MirrorCrawler {
       if (action === 'remote' || !targetInfo) {
         if (action === 'remote' && targetInfo) this.recordDecision(resolved.canonical, type, 'remote');
         try {
-          await route.continue();
+          if (action === 'remote' && this.rules.pages.skipRemoteMedia && ['image', 'media'].includes(type)) {
+            await route.abort();
+          } else await route.continue();
         } catch {
           /* ignore */
         }
@@ -483,11 +506,15 @@ export class MirrorCrawler {
         // un-capturable, so one flaky connection does not fail the whole build.
         for (let attempt = 0; ; attempt++) {
           try {
-            if (resolved.canonical !== originalCanonical) {
-              resp = await this.fetchViaContext(resolved.canonical, req);
-            } else {
-              resp = await route.fetch({ timeout: this.rules.pages.timeoutMs, maxRedirects: 8 });
-            }
+            const requestHeaders = this.cache ? await req.allHeaders() : {};
+            const target = resolved.canonical !== originalCanonical ? resolved.canonical : rawUrl;
+            resp = await this.request(target, method, requestHeaders, (conditions) =>
+              resolved.canonical !== originalCanonical
+                ? this.fetchViaContext(target, req, conditions)
+                : route.fetch({
+                  ...(Object.keys(conditions).length ? { headers: { ...safeHeaderObject(req.headers()), ...conditions } } : {}),
+                  timeout: this.rules.pages.timeoutMs, maxRedirects: 8,
+                }));
             break;
           } catch (e) {
             if (attempt >= 2) throw e;
@@ -495,7 +522,7 @@ export class MirrorCrawler {
             state.lastActivity = Date.now();
           }
         }
-        body = await resp.body();
+        body = resp.body;
       } catch (e) {
         this.errors.push({ stage: 'request', url: rawUrl, type, message: e.message, requiredLocal: action === 'local' });
         try {
@@ -509,9 +536,8 @@ export class MirrorCrawler {
       }
 
       try {
-        const status = resp.status();
-        const headers = lowerHeaders(resp.headers());
-        const finalUrl = resp.url() || resolved.canonical;
+        const { status, headers } = resp;
+        const finalUrl = resp.url || resolved.canonical;
         if (isMainDoc) {
           state.doc = {
             requestedKey: canonicalPageKey(rawUrl),
@@ -841,8 +867,11 @@ export class MirrorCrawler {
         }
       }
 
-      await this.completeAssets(this.context);
-      await this.harvestReplay(this.context);
+      await this.completeAssets();
+      // The build gate will report fatal capture errors. Do not start an expensive
+      // replay harvest for a capture that can never be published.
+      if (!this.errors.some((error) => error.requiredLocal !== false)) await this.harvestReplay();
+      if (this.cache) this.log(`response cache: ${JSON.stringify(this.cache.stats)}`);
 
       return {
         pages: [...this.pages.values()],
@@ -869,12 +898,9 @@ export class MirrorCrawler {
 
   async crawlSitemap(queue, state) {
     try {
-      const resp = await this.context.request.get(`${this.origin}/sitemap.xml`, {
-        timeout: Math.min(20000, this.rules.pages.timeoutMs),
-        failOnStatusCode: false,
-      });
-      if (!resp.ok()) return;
-      const text = await resp.text();
+      const resp = await this.get(`${this.origin}/sitemap.xml`, 'GET', Math.min(20000, this.rules.pages.timeoutMs));
+      if (resp.status !== 200) return;
+      const text = resp.body.toString('utf8');
       planSitemapEntries({
         sitemapText: text,
         origin: this.origin,
@@ -890,11 +916,8 @@ export class MirrorCrawler {
 
   // ---- asset completion ------------------------------------------------------
 
-  async completeAssets(context) {
-    return completeAssets(this, async (url, { timeout }) => {
-      const resp = await context.request.get(url, { timeout, failOnStatusCode: false });
-      return { url: resp.url(), status: resp.status(), headers: resp.headers(), body: await resp.body() };
-    });
+  async completeAssets() {
+    return completeAssets(this, (url, { timeout }) => this.get(url, 'GET', timeout));
   }
 
   // ---- replay bundle harvest ------------------------------------------------
@@ -927,11 +950,26 @@ export class MirrorCrawler {
    * the responses back to the build so it can fold them into a single local bundle the
    * runtime replays — no detail page is captured.
    */
-  async harvestReplay(context) {
+  async harvestReplay() {
     const replay = this.rules.replay;
     if (!replay || !replay.requests.length) return;
     for (const [familyIndex, family] of replay.requests.entries()) {
       const ids = new Set(family.ids);
+      if (family.catalog) {
+        const { url, collection, field } = family.catalog;
+        const target = new URL(url, this.origin);
+        const record = [...this.xhr, ...this.resources].find((r) => {
+          const u = new URL(r.canonical);
+          return u.origin === target.origin && u.pathname === target.pathname && (!target.search || u.search === target.search);
+        });
+        const rows = record && JSON.parse(record.body)[collection];
+        if (!Array.isArray(rows)) throw new BuildError(`missing replay catalog collection ${url}: ${collection}`);
+        for (const row of rows) {
+          if (family.catalog.whenTruthy && !row[family.catalog.whenTruthy]) continue;
+          if (typeof row[field] !== 'string' || !row[field]) throw new BuildError(`missing ${field} in ${url}: ${collection}`);
+          ids.add(row[field]);
+        }
+      }
       if (family.linksSrc) {
         const re = new RegExp(family.linksSrc, 'g');
         for (const text of this.capturedTexts()) {
@@ -968,38 +1006,50 @@ export class MirrorCrawler {
       // Fetch the family concurrently: it can hold thousands of ids, and a sequential
       // loop would make the feature unusable on exactly the sites it targets.
       const workers = Math.min(this.concurrency, unique.length);
+      this.log(`replay ${family.id}: ${unique.length} requests`);
+      if (this.cache) this.log(`response cache so far: ${JSON.stringify(this.cache.stats)}`);
       let cursor = 0;
+      let completed = 0;
       const fetchOne = async () => {
         while (cursor < unique.length) {
           const { url, key } = unique[cursor++];
           let resp;
+          let expectedError;
           try {
-            resp = await context.request.fetch(url, {
-              method: family.method,
-              timeout: this.rules.pages.timeoutMs,
-              maxRedirects: 8,
-              failOnStatusCode: false,
-            });
+            for (let attempt = 0; ; attempt++) {
+              try {
+                resp = await this.get(url, family.method);
+                expectedError = matchesExpectedReplayError(family.expectedError, resp);
+                if (expectedError || resp.status < 500 || attempt >= 2 || family.method !== 'GET') break;
+              } catch (err) {
+                if (attempt >= 2 || family.method !== 'GET') throw err;
+              }
+              await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+            }
           } catch (e) {
-            this.warnings.push(`replay harvest failed for ${url}: ${e.message}`);
-            continue;
+            throw new BuildError(`replay harvest failed for ${url}: ${e.message}`);
           }
-          if (resp.status() >= 400) {
-            this.warnings.push(`replay harvest got HTTP ${resp.status()} for ${url}`);
-            continue;
+          if (expectedError) {
+            this.warnings.push(`replay ${family.id}: preserved expected HTTP ${resp.status} for ${url}`);
+          } else if (resp.status >= 400 && ![404, 410].includes(resp.status)) {
+            throw new BuildError(`replay harvest got HTTP ${resp.status} for ${url}`);
           }
-          const body = await resp.body();
+          const { body, status, headers } = resp;
           this.accountBytes(0, body.length, url);
           this.replay.push({
             familyIndex,
             key,
             url,
             method: family.method,
-            status: resp.status(),
-            contentType: lowerHeaders(resp.headers())['content-type'] || 'application/json; charset=utf-8',
-            headers: lowerHeaders(resp.headers()),
+            status,
+            contentType: headers['content-type'] || 'application/json; charset=utf-8',
+            headers,
             body,
           });
+          completed++;
+          if (completed % 250 === 0 || completed === unique.length) {
+            this.log(`replay ${family.id}: ${completed}/${unique.length}`);
+          }
         }
       };
       await Promise.all(Array.from({ length: workers }, fetchOne));

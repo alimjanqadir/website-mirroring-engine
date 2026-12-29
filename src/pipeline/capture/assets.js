@@ -163,7 +163,10 @@ export async function completeAssets(session, request) {
             // Honor the configured timeout (large CDN media over a slow link can take
             // minutes). Retry once so a transient stall does not fail the whole build.
             const timeout = session.rules.pages.timeoutMs;
-            const resp = await fetchWithRetry(cand.url, timeout);
+            const captured = session.xhrIndex.get(`GET ${cand.url}`);
+            const resp = captured && captured.status === 200
+              ? { ...captured, url: captured.finalUrl }
+              : await fetchWithRetry(cand.url, timeout);
             const rec = session.recordResource({
               originalCanonical: cand.original,
               targetCanonical: cand.url,

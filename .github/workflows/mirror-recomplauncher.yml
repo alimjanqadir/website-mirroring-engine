@@ -51,6 +51,12 @@ env:
   SITE_URL: https://recomplauncher.com/
   BASE_PATH: /website-mirroring-engine/
   OUT_DIR: _site
+  # Persistent response cache, kept outside the published folder and carried
+  # between runs so a resync revalidates unchanged resources instead of
+  # re-downloading them. Seeded from the `mirror-cache-seed` release on a cold
+  # run, then persisted with actions/cache.
+  CACHE_DIR: .mirror-cache
+  CACHE_SEED_TAG: mirror-cache-seed
   # The site's own data comes from these static JSON files on the origin; they are
   # the catalog, so a change in any of them is what "catalog changed" means.
   CATALOG_URLS: >-
@@ -144,17 +150,49 @@ jobs:
         run: npm ci
       - name: Install Chromium for capture
         run: npx playwright install --with-deps chromium
+      - name: Restore the response cache
+        id: mirrorcache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CACHE_DIR }}
+          key: mirror-cache-${{ github.run_id }}
+          restore-keys: |
+            mirror-cache-
+      - name: Warm the response cache from the bundled seed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ -n "$(ls -A "$CACHE_DIR" 2>/dev/null || true)" ]; then
+            echo "Response cache already populated from a previous run."
+            exit 0
+          fi
+          if gh release download "$CACHE_SEED_TAG" --pattern 'mirror-cache.tar.gz' --dir /tmp --clobber 2>/dev/null; then
+            mkdir -p "$CACHE_DIR"
+            tar -xzf /tmp/mirror-cache.tar.gz -C "$CACHE_DIR"
+            echo "Seeded response cache with $(find "$CACHE_DIR" -type f | wc -l) entries."
+          else
+            echo "::notice::No '$CACHE_SEED_TAG' release available; starting from a cold cache."
+          fi
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
         with:
           enablement: true
       - name: Mirror the site (minimal preset, scoped frontier)
         run: |
+          mkdir -p "$CACHE_DIR"
           node bin/site-mirror.js "$SITE_URL" \
             --rules recomplauncher.rules.json \
             --out "$OUT_DIR" \
             --base-path "$BASE_PATH" \
-            --concurrency 4
+            --concurrency 4 \
+            --cache-dir "$CACHE_DIR"
+      - name: Save the response cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CACHE_DIR }}
+          key: mirror-cache-${{ github.run_id }}
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:

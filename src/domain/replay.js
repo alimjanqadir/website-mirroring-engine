@@ -10,6 +10,18 @@
 
 import { canonicalizeUrl } from './url.js';
 
+export function matchesExpectedReplayError(rule, { status, headers, body }) {
+  if (!rule || status !== rule.status ||
+      !/^application\/(?:[\w.+-]+\+)?json(?:\s*;|$)/i.test(headers['content-type'] || '')) return false;
+  try {
+    const value = JSON.parse(body);
+    return value !== null && typeof value === 'object' && !Array.isArray(value) &&
+      Object.entries(rule.jsonFields).every(([k, v]) => Object.hasOwn(value, k) && value[k] === v);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Canonical key for a replayable request.
  *

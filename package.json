@@ -20,6 +20,7 @@
     "test": "playwright test",
     "test:unit": "node --test test/unit",
     "test:integration": "node --test test/integration",
+    "test:sync": "node --test test/e2e/cache-sync.test.js",
     "test:e2e": "playwright test",
     "test:e2e:full": "playwright test --project=full",
     "test:e2e:minimal": "playwright test --project=minimal",

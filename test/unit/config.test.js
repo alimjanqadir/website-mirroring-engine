@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveConfig } from '../../src/domain/config/resolve.js';
+import { matchUrlPattern, resolveConfig } from '../../src/domain/config/resolve.js';
+import { serializeRulesForManifest } from '../../src/rules.js';
 import { RESOURCE_TYPES } from '../../src/domain/content-type.js';
+import { urlInfo } from '../../src/util.js';
 
 const INPUT = 'https://site.example.com/index.html';
 const opts = { inputUrl: INPUT };
@@ -112,4 +114,33 @@ test('resolveConfig: pages.ignore is treated as exclude sugar', async () => {
   const config = await resolveConfig({ pages: { ignore: ['/admin/**'] } }, opts);
   assert.deepEqual(config.pages.exclude, ['/admin/**']);
   assert.deepEqual(config.pages.ignore, ['/admin/**']);
+});
+
+test('resolveConfig: restoreOriginHostname is null unless a list is non-empty', async () => {
+  assert.equal((await resolveConfig({}, opts)).restoreOriginHostname, null);
+  assert.equal((await resolveConfig({ restoreOriginHostname: { scripts: [] } }, opts)).restoreOriginHostname, null);
+});
+
+test('resolveConfig: rejects an invalid restoreOriginHostname pattern', async () => {
+  await assert.rejects(
+    () => resolveConfig({ restoreOriginHostname: { scripts: ['re:('] } }, opts),
+    /restoreOriginHostname\.scripts\[0\]/
+  );
+});
+
+test('resolveConfig: a restoreOriginHostname pattern matches a versioned URL, not another host', async () => {
+  const config = await resolveConfig(
+    { restoreOriginHostname: { scripts: ['re:^https://site\\.example\\.com/assets/design\\.js(?:\\?|$)'] } },
+    opts
+  );
+  const [pattern] = config.restoreOriginHostname.scripts;
+  assert.equal(matchUrlPattern(pattern, urlInfo('https://site.example.com/assets/design.js?v=16')), true);
+  assert.equal(matchUrlPattern(pattern, urlInfo('https://cdn.example.com/assets/design.js?v=16')), false);
+});
+
+test('serializeRulesForManifest: carries restoreOriginHostname through', async () => {
+  const config = await resolveConfig({ restoreOriginHostname: { inlinePages: ['re:^https://site\\.example\\.com/'] } }, opts);
+  assert.deepEqual(serializeRulesForManifest(config).restoreOriginHostname, {
+    inlinePages: ['re:^https://site\\.example\\.com/'],
+  });
 });

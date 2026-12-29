@@ -87,6 +87,7 @@ function normalizePages(raw, inputUrl) {
     maxPages: supplied.maxPages ?? Infinity,
     maxDepth: supplied.maxDepth ?? Infinity,
     scroll: supplied.scroll !== undefined ? supplied.scroll : true,
+    skipRemoteMedia: supplied.skipRemoteMedia === true,
     settleMs: supplied.settleMs ?? 500,
     timeoutMs: supplied.timeoutMs ?? 120000,
     sitemap: supplied.sitemap === true,
@@ -170,8 +171,8 @@ function normalizeReplay(raw) {
     }
     const urls = [...(discover.urls || [])];
     const ids = [...(discover.ids || [])];
-    if (!linksSrc && !ids.length && !urls.length) {
-      throw new Error(`${where}.discover needs one of: links (regex), ids, urls`);
+    if (!linksSrc && !ids.length && !urls.length && !discover.catalog) {
+      throw new Error(`${where}.discover needs one of: links (regex), ids, urls, catalog`);
     }
     let routeSrc = null;
     if (request.route) {
@@ -190,7 +191,9 @@ function normalizeReplay(raw) {
       urlTemplate: request.url,
       method: String(request.method || 'GET').toUpperCase(),
       keyParams: request.keyParams ? [...request.keyParams] : null,
+      expectedError: request.expectedError,
       linksSrc,
+      catalog: discover.catalog,
       ids,
       urls,
       routeSrc,
@@ -215,6 +218,31 @@ function normalizeTransforms(raw) {
       replace: t.replace,
     };
   });
+}
+
+/**
+ * Normalize the opt-in `restoreOriginHostname` block. `scripts` selects external
+ * scripts by their original captured URL; `inlinePages` selects the pages whose
+ * executable inline scripts may read `location.hostname`. Each entry is a URL
+ * pattern (`glob` or `re:`); an omitted or empty list means "not selected", so
+ * without this block nothing is restored. Returns null when nothing is selected.
+ */
+function normalizeHostnameRestore(raw) {
+  if (!raw) return null;
+  const out = {};
+  for (const key of ['scripts', 'inlinePages']) {
+    const list = raw[key];
+    if (!Array.isArray(list) || !list.length) continue;
+    for (const [index, pattern] of list.entries()) {
+      try {
+        validatePattern(pattern);
+      } catch (e) {
+        throw new Error(`restoreOriginHostname.${key}[${index}] ${e.message}`);
+      }
+    }
+    out[key] = [...list];
+  }
+  return Object.keys(out).length ? out : null;
 }
 
 async function compileReplace(raw, { baseDir, origin, statFile }) {
@@ -290,6 +318,7 @@ export async function resolveConfig(document, { baseDir = '.', inputUrl, statFil
     rules,
     replace: await compileReplace(raw.replace, { baseDir, origin, statFile }),
     transforms: normalizeTransforms(raw.transforms),
+    restoreOriginHostname: normalizeHostnameRestore(raw.restoreOriginHostname),
     replay: normalizeReplay(raw.replay),
     limits: { maxFileBytes: raw.limits?.maxFileBytes, maxTotalBytes: raw.limits?.maxTotalBytes },
     baseDir,

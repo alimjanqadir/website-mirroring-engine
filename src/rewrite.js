@@ -350,12 +350,139 @@ function loadHtmlForExtract(html) {
 
 const SKIP_PARENT_KEY = new Set(['Property', 'MethodDefinition', 'PropertyDefinition', 'ImportSpecifier']);
 
-export function rewriteJsText(js, jsUrl, ctx) {
+// `location` is unforgeable in the browser ([LegacyUnforgeable]: a non-configurable own
+// property, absent from Location.prototype), so a runtime cannot present the original
+// origin. The mirror is served from another host - localhost, a project page, a file
+// server - and sites commonly branch on the host they are on: `location.hostname` gates
+// whole client layers (feature layers, per-origin routes). Those gates read false in
+// the clone, so the layer silently never runs and the page comes out half-built. Restoring
+// the captured origin as a literal in selected scripts keeps the clone behaving like the
+// origin - but the engine hardcodes no site, so this is opt-in: `restoreOriginHostname`
+// names the scripts (by their original captured URL) and, for inline code, the pages whose
+// executable scripts may read it. Nothing is rewritten without that selection.
+const HOSTNAME_ALIASES = new Set(['window', 'self', 'document', 'globalThis']);
+
+/** Root identifier of a supported read (`location.hostname`, `window.location.hostname`), or null. */
+function hostnameReadRoot(node) {
+  if (node.type !== 'MemberExpression' || node.computed) return null;
+  if (node.property.type !== 'Identifier' || node.property.name !== 'hostname') return null;
+  const obj = node.object;
+  if (obj.type === 'Identifier') return obj.name === 'location' ? 'location' : null;
+  if (
+    obj.type === 'MemberExpression' &&
+    !obj.computed &&
+    obj.property.type === 'Identifier' &&
+    obj.property.name === 'location' &&
+    obj.object.type === 'Identifier' &&
+    HOSTNAME_ALIASES.has(obj.object.name)
+  ) {
+    return obj.object.name;
+  }
+  return null;
+}
+
+/**
+ * Every name bound anywhere in the program (declarations, parameters, imports, catch and
+ * destructuring patterns). `location`/`window`/… are globals a script may shadow locally;
+ * doing precise scope analysis is out of scope here, so if a root name is bound *anywhere*
+ * that root is left untouched for the whole script. A missed rewrite is safe; a rewrite of
+ * a shadowed variable is not.
+ */
+function collectBoundNames(ast) {
+  const names = new Set();
+  const addPattern = (node) => {
+    if (!node) return;
+    switch (node.type) {
+      case 'Identifier': names.add(node.name); break;
+      case 'ObjectPattern':
+        for (const prop of node.properties) addPattern(prop.type === 'RestElement' ? prop.argument : prop.value);
+        break;
+      case 'ArrayPattern':
+        for (const el of node.elements) addPattern(el);
+        break;
+      case 'AssignmentPattern': addPattern(node.left); break;
+      case 'RestElement': addPattern(node.argument); break;
+      default: break;
+    }
+  };
+  try {
+    walk.simple(ast, {
+      VariableDeclarator(node) { addPattern(node.id); },
+      FunctionDeclaration(node) { if (node.id) names.add(node.id.name); for (const p of node.params) addPattern(p); },
+      FunctionExpression(node) { if (node.id) names.add(node.id.name); for (const p of node.params) addPattern(p); },
+      ArrowFunctionExpression(node) { for (const p of node.params) addPattern(p); },
+      CatchClause(node) { addPattern(node.param); },
+      ClassDeclaration(node) { if (node.id) names.add(node.id.name); },
+      ClassExpression(node) { if (node.id) names.add(node.id.name); },
+      ImportSpecifier(node) { names.add(node.local.name); },
+      ImportDefaultSpecifier(node) { names.add(node.local.name); },
+      ImportNamespaceSpecifier(node) { names.add(node.local.name); },
+    });
+  } catch {
+    return null; // unsupported syntax: skip restoration entirely rather than risk an edit
+  }
+  return names;
+}
+
+/**
+ * A restore only makes sense for a *read*. Assignments, compound assignments, updates,
+ * `delete`, `for..in/of` targets and destructuring targets carry the identity of the
+ * location itself, not its hostname: rewriting them would change behavior or produce
+ * invalid JavaScript, so every such position is left alone.
+ */
+function isHostnameWriteTarget(ancestors) {
+  const node = ancestors[ancestors.length - 1];
+  const parent = ancestors.length >= 2 ? ancestors[ancestors.length - 2] : null;
+  if (!parent) return false;
+  switch (parent.type) {
+    case 'AssignmentExpression': return parent.left === node;
+    case 'UpdateExpression': return parent.argument === node;
+    case 'UnaryExpression': return parent.operator === 'delete' && parent.argument === node;
+    case 'ForInStatement':
+    case 'ForOfStatement': return parent.left === node;
+    case 'ArrayPattern':
+    case 'ObjectPattern': return true;
+    case 'RestElement': return parent.argument === node;
+    case 'AssignmentPattern': return parent.left === node; // `= x` default values are reads
+    case 'Property': {
+      const grand = ancestors.length >= 3 ? ancestors[ancestors.length - 3] : null;
+      return !!grand && grand.type === 'ObjectPattern' && parent.value === node;
+    }
+    default: return false;
+  }
+}
+
+function originHostname(ctx) {
+  try {
+    return new URL(ctx.origin).hostname || null;
+  } catch {
+    return null; // no origin to restore (bare fixtures): leave the source alone
+  }
+}
+
+/** True when a config opts this resource/page into origin-hostname restoration. */
+function isHostnameRestoreSelected(rules, key, info) {
+  const patterns = rules && rules.restoreOriginHostname && rules.restoreOriginHostname[key];
+  return Array.isArray(patterns) && patterns.length > 0 && patterns.some((p) => matchUrlPattern(p, info));
+}
+
+export function rewriteJsText(js, jsUrl, ctx, { restoreHostname = false } = {}) {
   const ast = parseJs(js);
   if (!ast) return js;
+  const hostname = restoreHostname ? originHostname(ctx) : null;
   const magic = new MagicString(js);
   let changed = false;
+  const bound = hostname ? collectBoundNames(ast) : null;
   walk.ancestor(ast, {
+    MemberExpression(node, ancestors) {
+      if (!hostname) return;
+      const root = hostnameReadRoot(node);
+      if (!root) return;
+      if (bound && bound.has(root)) return;
+      if (isHostnameWriteTarget(ancestors)) return;
+      magic.overwrite(node.start, node.end, jsStringLiteral(hostname));
+      changed = true;
+    },
     Literal(node, ancestors) {
       if (typeof node.value !== 'string') return;
       const parent = ancestors.length >= 2 ? ancestors[ancestors.length - 2] : null;
@@ -475,7 +602,9 @@ function rewriteHtmlWithCheerio(html, pageUrl, ctx, { mode = 'page' } = {}) {
     if (type.includes('json') || type === 'importmap') {
       next = rewriteJsonText(code, pageUrl, ctx);
     } else if (!type || type.includes('javascript') || type.includes('ecmascript')) {
-      next = rewriteJsText(code, pageUrl, ctx);
+      next = rewriteJsText(code, pageUrl, ctx, {
+        restoreHostname: isHostnameRestoreSelected(ctx.rules, 'inlinePages', urlInfo(pageUrl)),
+      });
     }
     if (next !== code) $el.html(next);
   });
@@ -565,7 +694,9 @@ export function rewriteResourceContent({ body, contentType, url, resourceType, c
   } else if (isCssContent(relLocalPath || url, contentType)) {
     text = rewriteCssText(text, url, ctx);
   } else if (isJsContent(relLocalPath || url, contentType)) {
-    text = rewriteJsText(text, url, ctx);
+    text = rewriteJsText(text, url, ctx, {
+      restoreHostname: isHostnameRestoreSelected(rules, 'scripts', info),
+    });
   } else if (isJsonContent(relLocalPath || url, contentType)) {
     text = rewriteJsonText(text, url, ctx);
   }

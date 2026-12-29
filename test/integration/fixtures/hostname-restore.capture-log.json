@@ -1,0 +1,87 @@
+{
+  "version": 1,
+  "inputUrl": "https://neutral.example/",
+  "origin": "https://neutral.example",
+  "pages": [
+    {
+      "key": "https://neutral.example/",
+      "url": "https://neutral.example/",
+      "requestedKey": "https://neutral.example/",
+      "status": 200,
+      "contentType": "text/html; charset=utf-8",
+      "headers": {
+        "content-type": "text/html; charset=utf-8"
+      },
+      "html": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Hostname Fixture</title></head><body><h1>Hostname</h1><script src=\"/app/main.js?v=7\"></script><script src=\"/app/other.js\"></script><script src=\"https://cdn.partner.example/lib.js\"></script></body></html>",
+      "redirectAliases": []
+    }
+  ],
+  "resources": [
+    {
+      "keys": [
+        "https://neutral.example/app/main.js?v=7"
+      ],
+      "canonical": "https://neutral.example/app/main.js?v=7",
+      "originalCanonical": "https://neutral.example/app/main.js?v=7",
+      "rawUrl": "https://neutral.example/app/main.js?v=7",
+      "finalUrl": "https://neutral.example/app/main.js?v=7",
+      "status": 200,
+      "contentType": "application/javascript",
+      "headers": {
+        "content-type": "application/javascript"
+      },
+      "type": "script",
+      "method": "GET",
+      "pageUrls": [
+        "https://neutral.example/"
+      ],
+      "bodyBase64": "Y29uc3QgaCA9IGxvY2F0aW9uLmhvc3RuYW1lOwpjb25zb2xlLmxvZyhoKTsK"
+    },
+    {
+      "keys": [
+        "https://neutral.example/app/other.js"
+      ],
+      "canonical": "https://neutral.example/app/other.js",
+      "originalCanonical": "https://neutral.example/app/other.js",
+      "rawUrl": "https://neutral.example/app/other.js",
+      "finalUrl": "https://neutral.example/app/other.js",
+      "status": 200,
+      "contentType": "application/javascript",
+      "headers": {
+        "content-type": "application/javascript"
+      },
+      "type": "script",
+      "method": "GET",
+      "pageUrls": [
+        "https://neutral.example/"
+      ],
+      "bodyBase64": "Y29uc3QgaCA9IGxvY2F0aW9uLmhvc3RuYW1lOwpjb25zb2xlLmxvZyhoKTsK"
+    },
+    {
+      "keys": [
+        "https://cdn.partner.example/lib.js"
+      ],
+      "canonical": "https://cdn.partner.example/lib.js",
+      "originalCanonical": "https://cdn.partner.example/lib.js",
+      "rawUrl": "https://cdn.partner.example/lib.js",
+      "finalUrl": "https://cdn.partner.example/lib.js",
+      "status": 200,
+      "contentType": "application/javascript",
+      "headers": {
+        "content-type": "application/javascript"
+      },
+      "type": "script",
+      "method": "GET",
+      "pageUrls": [
+        "https://neutral.example/"
+      ],
+      "bodyBase64": "c2VsZi5sb2NhdGlvbi5ob3N0bmFtZTsK"
+    }
+  ],
+  "xhr": [],
+  "apiEndpoints": [],
+  "warnings": [],
+  "errors": [],
+  "requestsSeen": 4,
+  "capturedBytes": 200
+}

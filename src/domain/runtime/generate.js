@@ -56,7 +56,9 @@ const RUNTIME_CODE = `/* Generic offline mirror runtime (generated). */
   }
 
   function isUnderBase(pathname) {
-    if (!BASE_TRIM) return false;
+    // A root deployment (BASE_PATH '/') mounts everything at the base, so every path is
+    // under it; a project deployment only covers its BASE_TRIM prefix.
+    if (!BASE_TRIM) return true;
     return pathname === BASE_TRIM || pathname.indexOf(BASE_TRIM + '/') === 0;
   }
 
@@ -162,12 +164,19 @@ const RUNTIME_CODE = `/* Generic offline mirror runtime (generated). */
     if (!canon) return null;
     var u;
     try { u = new URL(canon); } catch (e) { return null; }
-    var fam = REPLAY_FAMILIES[m + ' ' + u.origin + u.pathname];
-    if (!fam) return null;
-    var fixed = fam.fixedParams || [];
-    for (var i = 0; i < fixed.length; i++) {
-      if (u.searchParams.get(fixed[i][0]) !== fixed[i][1]) return null;
+    var families = REPLAY_FAMILIES[m + ' ' + u.origin + u.pathname];
+    if (!families) return null;
+    if (!Array.isArray(families)) families = [families];
+    var fam = null;
+    for (var f = 0; f < families.length && !fam; f++) {
+      var fixed = families[f].fixedParams || [];
+      var hit = true;
+      for (var i = 0; i < fixed.length; i++) {
+        if (u.searchParams.get(fixed[i][0]) !== fixed[i][1]) { hit = false; break; }
+      }
+      if (hit) fam = families[f];
     }
+    if (!fam) return null;
     var key = replayRequestKey(m, canon, fam.keyParams);
     if (!key) return null;
     return { key: key, file: fam.file };
@@ -243,6 +252,7 @@ const RUNTIME_CODE = `/* Generic offline mirror runtime (generated). */
       }
       var originalKey = originalCanonical(raw, base);
       var sameAsOriginSite = originalKey && originalKey.indexOf(ORIGIN + '/') === 0;
+      if (isLocalMirrorRequest(raw, base)) return nativeFetch(input, init);
       if (STRICT) {
         if (found.method === 'GET' || found.method === 'HEAD') return Promise.resolve(jsonResponse(404, {}));
         return Promise.resolve(jsonResponse(403, { ok: false, error: 'This request is not available in the offline mirror.' }));
@@ -322,6 +332,9 @@ const RUNTIME_CODE = `/* Generic offline mirror runtime (generated). */
         nativeOpen.call(this, info.method, localFileUrl(resourceRel));
         return nativeSend.apply(this, sendArgs);
       }
+      // A fetch/XHR to an already-rewritten mirror-local path: the initial open() already
+      // used the local URL, so just send without re-targeting the live origin.
+      if (isLocalMirrorRequest(info.url, base)) return nativeSend.apply(this, sendArgs);
       if (STRICT) {
         var status = (info.method === 'GET' || info.method === 'HEAD') ? 404 : 403;
         var text = status === 403 ? JSON.stringify({ ok: false, error: 'This request is not available in the offline mirror.' }) : '{}';
@@ -385,6 +398,21 @@ const RUNTIME_CODE = `/* Generic offline mirror runtime (generated). */
     return RESOURCES[canon] || null;
   }
 
+  // A fetch/XHR whose URL the build already rewrote to a mirror-local path (e.g.
+  // /_mirror/assets/<hash>.php, or a capture placed at its natural path). The URL already
+  // points at a real file, so serve it natively: re-resolving it against the resource/xhr
+  // tables would miss (rewritten refs drop the version query the keys keep) and bounce the
+  // request to the live origin, breaking the offline copy.
+  function isLocalMirrorRequest(raw, base) {
+    if (typeof raw !== 'string' || !raw) return false;
+    var abs;
+    try { abs = new URL(raw, base || location.href); } catch (e) { return false; }
+    if (abs.origin !== location.origin) return false;
+    if (abs.pathname.indexOf(BASE_PATH + '_mirror/') === 0) return true;
+    if (abs.search) return false;
+    return isUnderBase(abs.pathname) && isKnownLocalPath(abs.pathname);
+  }
+
   function resolveDynamicResource(raw, base) {
     if (typeof raw !== 'string' || !raw) return raw;
     var trimmed = raw.trim();
@@ -400,6 +428,12 @@ const RUNTIME_CODE = `/* Generic offline mirror runtime (generated). */
     var siteOrigin = new URL(ORIGIN).origin;
     var target;
     if (abs.origin === mirrorOrigin) {
+      if (abs.pathname.indexOf(BASE_PATH + '_mirror/') === 0) return raw;
+      // The build already rewrote this reference to a file that exists in the mirror. Leave
+      // it untouched: re-resolving it would miss the resource table (rewritten hrefs drop the
+      // version query that resource keys keep) and bounce the asset to the live origin, which
+      // breaks the offline copy's CSS/JS.
+      if (isUnderBase(abs.pathname) && isKnownLocalPath(abs.pathname)) return raw;
       var p = stripBase(abs.pathname);
       target = siteOrigin + p + encodePairs(abs.search) + abs.hash;
     } else if (abs.origin === siteOrigin) {
@@ -407,7 +441,6 @@ const RUNTIME_CODE = `/* Generic offline mirror runtime (generated). */
     } else {
       return raw;
     }
-    if (abs.origin === mirrorOrigin && abs.pathname.indexOf(BASE_PATH + '_mirror/') === 0) return raw;
     var pageKey = canonicalPage(target);
     var pageRel = pageKey ? PAGES[pageKey] : null;
     if (pageRel) {

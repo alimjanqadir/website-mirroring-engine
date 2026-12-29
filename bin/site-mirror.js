@@ -21,6 +21,7 @@ program
   .option('--base-path <path>', 'URL base path used in generated links', '/')
   .option('--concurrency <n>', 'parallel pages crawled', '4')
   .option('--browser <path>', 'Chromium executable path (optional)')
+  .option('--cache-dir <dir>', 'revalidate captured GET responses using a persistent cache outside the mirror')
   .option('--quiet', 'only print errors')
   .option('--json', 'print the build manifest as JSON')
   .version('0.1.0');
@@ -55,6 +56,7 @@ program.action(async (url, opts) => {
       concurrency: Number(opts.concurrency) || 4,
       log,
       chromiumExecutable: opts.browser,
+      cacheDir: opts.cacheDir,
     });
     if (opts.json) {
       console.log(JSON.stringify(manifest, null, 2));

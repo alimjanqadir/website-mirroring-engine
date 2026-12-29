@@ -30,6 +30,7 @@ export { assembleMirrorFolder, buildFromCaptureLog } from './pipeline/build.js';
  * @param {number} [options.concurrency]
  * @param {function} [options.log]
  * @param {string} [options.chromiumExecutable]
+ * @param {string} [options.cacheDir] Persistent HTTP response cache, outside the output tree.
  * @param {object} [options.browser]    Browser engine port (defaults to Playwright/Chromium).
  * @param {object} [options.store]      Store port (defaults to the filesystem).
  * @returns {Promise<object>} build manifest
@@ -62,6 +63,13 @@ export async function mirrorSite(options = {}) {
   const rules = await normalizeRules(rawRules, { baseDir, inputUrl });
   const normalizedBasePath = normalizeBasePath(basePath);
   const resolvedOut = path.resolve(outDir);
+  const cacheDir = options.cacheDir && path.resolve(options.cacheDir);
+  if (cacheDir) {
+    const relative = path.relative(resolvedOut, cacheDir);
+    if (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep)) {
+      throw new MirrorError('cacheDir must be outside the output directory');
+    }
+  }
 
   const adapters = createDefaultAdapters();
   const browser = options.browser || adapters.browser;
@@ -75,6 +83,7 @@ export async function mirrorSite(options = {}) {
     concurrency,
     log,
     chromiumExecutable,
+    cacheDir,
   });
   return assembleMirrorFolder({
     capture,
