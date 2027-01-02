@@ -186,7 +186,10 @@ export function resolveReference(raw, baseUrl, ctx, { forPageLink = false, frame
         const actualLocal = ctx.basePath + record.localPath;
         if (actualLocal === expectedLocal) return raw;
       }
-      return localUrl(ctx, record.localPath, hash);
+      // Keep the reference's own query (e.g. the origin's `?v=` cache-buster). The file on
+      // disk has no query - a static server ignores it - but the URL differs, so the clone
+      // busts caches exactly like the origin does instead of being frozen on a stale copy.
+      return localUrl(ctx, record.localPath, u.search + hash);
     }
   }
   if (onlyRewriteKnown && trimmed.startsWith('/') && !trimmed.startsWith('//') && !synthetic) {

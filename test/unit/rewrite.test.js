@@ -166,12 +166,13 @@ test('rewriteJsText: rewrites URL attributes inside HTML-markup string literals'
   });
   // A `document.write("<link ... href='/a.css'>")` snippet: the whole markup must never be
   // turned into an encoded absolute URL, but the attribute values are references and are
-  // rewritten like real markup (known asset -> localized; unknown -> back at the origin).
+  // rewritten like real markup (known asset -> localized, keeping its cache-buster query;
+  // unknown -> back at the origin).
   const js =
     'document.write("<link rel=\'stylesheet\' href=\'/assets/store.css?v=3\'>");\n' +
     'document.write("<script src=\'/assets/store.js\'><\\/script>");';
   const out = rewriteJsText(js, 'https://site.example.com/assets/site.js', ctx);
-  assert.match(out, /href='\/assets\/store\.css'/);
+  assert.match(out, /href='\/assets\/store\.css\?v=3'/);
   assert.match(out, /src='https:\/\/site\.example\.com\/assets\/store\.js'/);
   // The rewritten snippet keeps `</` escaped so an inline `<script>` cannot be closed early.
   assert.ok(out.includes('<\\/script>'));

@@ -72,9 +72,10 @@ test('build: restoreOriginHostname rewrites only the selected script; others are
   assert.equal(cdn, CDN);
   reparse(cdn);
 
-  // The page still points at the local copies, never the live origin.
+  // The page still points at the local copies, never the live origin, and keeps each
+  // reference's own cache-buster query (main.js had ?v=7 at the origin).
   const html = tree.get('index.html');
-  assert.match(html, /src="\/app\/main\.js"/);
+  assert.match(html, /src="\/app\/main\.js\?v=7"/);
   assert.match(html, /src="\/app\/other\.js"/);
   assert.match(html, /_mirror\/external\/cdn\.partner\.example\/lib\.js/);
   assert.doesNotMatch(html, /https:\/\/neutral\.example/);

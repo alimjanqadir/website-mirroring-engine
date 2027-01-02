@@ -237,6 +237,19 @@ export async function assembleMirrorFolder({
       });
     }
 
+    // 5c) mirror content version. Derived from every written artifact (resources, xhr bodies,
+    // replay bundles, pages) so any change yields a new tag. The runtime appends it to the
+    // local file URLs it fetches and the pages version the runtime script with it, so an HTTP
+    // cache - `force-cache`, or a CDN edge - can never serve a previous build's body.
+    const mirrorVersion = runtimeVersion([
+      ...resources.map((r) => [r.canonical, r.localPath, r.writtenSize]),
+      ...pages.map((p) => [p.key, p.localPath]),
+      ...capture.xhr.map((r) => [r.method, r.canonical, r.localPath, r.writtenSize]),
+      ...replaySummary.map((s) => [s.file, s.entries, s.bytes]),
+      basePath,
+    ]);
+    ctx.runtimeSrc = `${basePath}_mirror/runtime.js?v=${mirrorVersion}`;
+
     // 6) write HTML pages
     for (const page of pages) {
       const info = urlInfo(page.url);
@@ -284,11 +297,7 @@ export async function assembleMirrorFolder({
 
     // 7) runtime script
     const runtimeData = {
-      version: runtimeVersion([
-        ...resources.map((r) => [r.canonical, r.localPath, r.writtenSize]),
-        ...pages.map((p) => [p.key, p.localPath]),
-        basePath,
-      ]),
+      version: mirrorVersion,
       origin,
       basePath,
       strictOffline: ctx.strictOffline,

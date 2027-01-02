@@ -293,7 +293,7 @@ export function validateMirror({ outDir, ctx, rules, origin, basePath, buildWarn
       errors.push(`missing output file for page ${page.url}: ${page.localPath}`);
     }
   }
-  if (ctx.runtimeSrc && !fileExists(path.join(outDir, ctx.runtimeSrc.slice(basePath.length)))) {
+  if (ctx.runtimeSrc && !fileExists(path.join(outDir, stripQueryHash(ctx.runtimeSrc).slice(basePath.length)))) {
     errors.push(`missing runtime script: ${ctx.runtimeSrc}`);
   }
 
