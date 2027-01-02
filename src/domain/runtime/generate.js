@@ -33,6 +33,11 @@ const RUNTIME_CODE = `/* Generic offline mirror runtime (generated). */
   var REPLAY_ROUTES = (REPLAY.routes || []).map(function (src) {
     try { return new RegExp(src); } catch (e) { return null; }
   }).filter(Boolean);
+  // Content-derived tag of the whole mirror, appended to every local file URL fetched below.
+  // A rebuilt mirror yields a new tag, so the URL changes and an HTTP cache can never serve a
+  // previous build's body - which matters because these fetches use force-cache and would
+  // otherwise never revalidate (a stale catalog froze the page on old content).
+  var VERSION = D.version || '';
 
   var scriptEl = document.currentScript;
   var BASE = (function () {
@@ -117,7 +122,9 @@ const RUNTIME_CODE = `/* Generic offline mirror runtime (generated). */
   }
 
   function localFileUrl(relPath) {
-    return new URL(relPath, BASE).href;
+    var url = new URL(relPath, BASE);
+    if (VERSION) url.searchParams.set('v', VERSION);
+    return url.href;
   }
 
   function jsonResponse(status, obj) {
@@ -400,9 +407,11 @@ const RUNTIME_CODE = `/* Generic offline mirror runtime (generated). */
 
   // A fetch/XHR whose URL the build already rewrote to a mirror-local path (e.g.
   // /_mirror/assets/<hash>.php, or a capture placed at its natural path). The URL already
-  // points at a real file, so serve it natively: re-resolving it against the resource/xhr
-  // tables would miss (rewritten refs drop the version query the keys keep) and bounce the
-  // request to the live origin, breaking the offline copy.
+  // points at a real file, so serve it natively rather than bouncing the request to the live
+  // origin. The check is path-based and ignores any version query the build preserved, but a
+  // query still rules it out when the path is not a known local file: such a request names a
+  // distinct origin resource (e.g. /api/x.php?page=2) that must re-resolve, not be served the
+  // wrong local body.
   function isLocalMirrorRequest(raw, base) {
     if (typeof raw !== 'string' || !raw) return false;
     var abs;
@@ -430,9 +439,9 @@ const RUNTIME_CODE = `/* Generic offline mirror runtime (generated). */
     if (abs.origin === mirrorOrigin) {
       if (abs.pathname.indexOf(BASE_PATH + '_mirror/') === 0) return raw;
       // The build already rewrote this reference to a file that exists in the mirror. Leave
-      // it untouched: re-resolving it would miss the resource table (rewritten hrefs drop the
-      // version query that resource keys keep) and bounce the asset to the live origin, which
-      // breaks the offline copy's CSS/JS.
+      // it untouched: re-resolving it would bounce the asset to the live origin (the tables
+      // key on the origin URL, not the mirror path), which breaks the offline copy's CSS/JS.
+      // Any version query the build preserved stays with it.
       if (isUnderBase(abs.pathname) && isKnownLocalPath(abs.pathname)) return raw;
       var p = stripBase(abs.pathname);
       target = siteOrigin + p + encodePairs(abs.search) + abs.hash;
@@ -548,38 +557,25 @@ const RUNTIME_CODE = `/* Generic offline mirror runtime (generated). */
     return false;
   }
 
-  // Navigate an anchor while preserving its browsing context (same tab, named iframe,
-  // _blank, _top, ...). For same-tab clicks we prevent the default and assign location so
-  // rewritten URLs always win; for framed/new-tab targets we update the href and let the
-  // browser perform the navigation exactly as it would on the original site.
-  function navigateAnchor(a, e, dest) {
-    var target = a.target || '';
-    if (!target || target === '_self') {
-      e.preventDefault();
-      location.href = dest;
-      return;
-    }
-    a.setAttribute('href', dest);
-  }
-
-  function onClick(e) {
-    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-    var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
-    if (!a || a.hasAttribute('download')) return;
+  // The mirror-local URL an anchor click should lead to, or null when the link needs no help
+  // (a foreign or in-page reference, or a file already local to the mirror). A "same" match marks
+  // an anchor that already points exactly at that URL, so the browser default is already right.
+  function anchorDestination(a) {
     var raw = a.getAttribute('href') || '';
-    if (isIgnoredHref(raw)) return;
+    if (isIgnoredHref(raw)) return null;
     var u;
-    try { u = new URL(raw, location.href); } catch (err) { return; }
+    try { u = new URL(raw, location.href); } catch (err) { return null; }
     var mirrorOrigin = new URL(location.origin).origin;
     var siteOrigin = new URL(ORIGIN).origin;
     var isMirror = u.origin === mirrorOrigin;
     var isSite = u.origin === siteOrigin;
-    if (!isMirror && !isSite) return;
-    if (isMirror && u.pathname.indexOf(BASE_PATH + '_mirror/') === 0) return;
+    if (!isMirror && !isSite) return null;
+    if (isMirror && u.pathname.indexOf(BASE_PATH + '_mirror/') === 0) return null;
     var originalPath = isMirror ? stripBase(u.pathname) : u.pathname;
     var originalTarget = siteOrigin + originalPath + u.search + u.hash;
+    var dest;
 
-    // Mirrored page: navigate to the local page URL.
+    // A mirrored page (a document with its own file): point at that local file.
     var pageKey = canonicalPage(originalTarget, location.href);
     var pageRel = pageKey ? PAGES[pageKey] : null;
     if (!pageRel) {
@@ -587,30 +583,66 @@ const RUNTIME_CODE = `/* Generic offline mirror runtime (generated). */
       pageRel = pageKeyNoQuery ? PAGES[pageKeyNoQuery] : null;
     }
     if (pageRel) {
-      var targetPath = (pageRel.endsWith('index.html') ? BASE_PATH + pageRel.slice(0, -'index.html'.length) : BASE_PATH + pageRel) + u.search + u.hash;
-      var localPage = null;
-      try { localPage = new URL(targetPath, location.href); } catch (err) {}
-      if (isMirror && localPage && u.origin === localPage.origin && u.pathname === localPage.pathname) return;
-      navigateAnchor(a, e, targetPath);
+      dest = (pageRel.endsWith('index.html') ? BASE_PATH + pageRel.slice(0, -'index.html'.length) : BASE_PATH + pageRel) + u.search + u.hash;
+    } else {
+      // A mirrored resource (image, stylesheet, media, ...): its own local file.
+      var canon = originalCanonical(raw, location.href);
+      var resourceRel = canon ? RESOURCES[canon] : null;
+      if (resourceRel) {
+        dest = BASE_PATH + resourceRel + u.search + u.hash;
+      } else if (isAllowedRoute(u.pathname)) {
+        // A client route the mirror answers from a replay bundle: keep the visit inside the
+        // mirror. The route has no page file, but the host's deep-link fallback (404.html)
+        // boots the site's own router at this path, so a new tab or shared link stays offline.
+        dest = BASE_TRIM + originalPath + u.search + u.hash;
+      } else {
+        // Any other route: the live origin, never a missing local path.
+        dest = originalTarget;
+      }
+    }
+    var abs;
+    try { abs = new URL(dest, location.href); } catch (err) { abs = null; }
+    return {
+      url: dest,
+      same: !!abs && isMirror && u.origin === abs.origin && u.pathname === abs.pathname && u.search === abs.search && u.hash === abs.hash,
+    };
+  }
+
+  // Whether this activation opens the link somewhere other than this tab: a middle/modified
+  // click, or a non-_self target. Those cannot be taken over, so the href must already be right.
+  function opensElsewhere(e, a) {
+    var target = a.target || '';
+    return e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || (target && target !== '_self');
+  }
+
+  function onClick(e) {
+    if (e.defaultPrevented) return;
+    var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!a || a.hasAttribute('download')) return;
+    var dest = anchorDestination(a);
+    if (!dest) return;
+    if (opensElsewhere(e, a)) {
+      // The browser opens it (new tab/iframe/...); just make sure the href is correct.
+      if (!dest.same) a.setAttribute('href', dest.url);
       return;
     }
+    if (dest.same) return;
+    e.preventDefault();
+    location.href = dest.url;
+  }
 
-    // Mirrored resource (document, image, media, ...): navigate to the local file URL.
-    var canon = originalCanonical(raw, location.href);
-    var resourceRel = canon ? RESOURCES[canon] : null;
-    if (resourceRel) {
-      var resourceTarget = BASE_PATH + resourceRel + u.search + u.hash;
-      var localRes = null;
-      try { localRes = new URL(resourceTarget, location.href); } catch (err) {}
-      if (isMirror && localRes && u.origin === localRes.origin && u.pathname === localRes.pathname) return;
-      navigateAnchor(a, e, resourceTarget);
-      return;
-    }
-
-    // Unmirrored route: send the visit to the live origin instead of a missing local path.
-    // The anchor target is preserved, so links that load a document into a named iframe
-    // keep doing so (the iframe fetches the live document, not the whole page navigating).
-    navigateAnchor(a, e, originalTarget);
+  // A middle-button, modified or right click - or any non-_self target - navigates in another
+  // browsing context (a new tab, window, or the right-click menu). The runtime never receives a
+  // click it can take over for those, so fix the anchor's href on pointer-down, before the
+  // browser acts on it. A plain same-tab left click is left alone, so the site's own router
+  // keeps handling it client-side.
+  function onPointerDown(e) {
+    if (e.defaultPrevented) return;
+    var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!a || a.hasAttribute('download')) return;
+    if (!opensElsewhere(e, a)) return;
+    var dest = anchorDestination(a);
+    if (dest && !dest.same) a.setAttribute('href', dest.url);
   }
 
   // Capture-phase guard: SPA routers attach click handlers during hydration and would
@@ -633,6 +665,9 @@ const RUNTIME_CODE = `/* Generic offline mirror runtime (generated). */
     armClickGuard();
   }
   window.addEventListener('click', onClickCapture, true);
+  // Runs before the browser acts on a new-tab/right-click/middle-click activation, so a link
+  // that opens in another context still lands on the mirror-local URL instead of the host root.
+  window.addEventListener('mousedown', onPointerDown, true);
 
   window.__MIRROR__ = {
     origin: ORIGIN,
